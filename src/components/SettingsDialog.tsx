@@ -2,6 +2,7 @@ import { useEffect, useId, useRef, useState, type FormEvent } from 'react'
 import { useLiveQuery } from 'dexie-react-hooks'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import type { LocalOwner } from '../lib/offline-owner'
+import type { DesktopAgent } from '../lib/useDesktopAgent'
 import { Bell, Check, Cloud, Download, HardDrive, LogOut, Mail, RefreshCw, Save, ShieldCheck, Upload, X } from 'lucide-react'
 import type { CloudConfig } from '../types'
 import { db, formatBytes, requestDurableStorage } from '../lib/db'
@@ -21,6 +22,7 @@ interface Props {
   onSync: () => Promise<void>
   onAdopt: () => Promise<void>
   onWindowsCapture?: (file: File) => void
+  desktopAgent?: DesktopAgent
   syncing: boolean
 }
 
@@ -37,7 +39,7 @@ const pushStageLabels: Record<PushEnrollmentStage, string> = {
   server: '서버에 기기 등록 중…', verify: '서버 등록 확인 중…',
 }
 
-export default function SettingsDialog({ config, client, user, authenticated, onSignOut, onSaveConfig, onClose, notify, onSync, onAdopt, onWindowsCapture, syncing }: Props) {
+export default function SettingsDialog({ config, client, user, authenticated, onSignOut, onSaveConfig, onClose, notify, onSync, onAdopt, onWindowsCapture, desktopAgent, syncing }: Props) {
   const dialogId = useId()
   const dialog = useRef<HTMLElement>(null)
   const fileInput = useRef<HTMLInputElement>(null)
@@ -46,6 +48,7 @@ export default function SettingsDialog({ config, client, user, authenticated, on
   close.current = onClose
   const [tab, setTab] = useState<Tab>('general')
   const [draft, setDraft] = useState(config)
+  const [desktopCode, setDesktopCode] = useState('')
   const [vapidKey, setVapidKey] = useState(config.vapidPublicKey)
   const [email, setEmail] = useState('')
   const [mailSent, setMailSent] = useState(false)
@@ -332,6 +335,46 @@ export default function SettingsDialog({ config, client, user, authenticated, on
                 }} />
               </div>
               <p className="settings-help">Windows x64용입니다. 보조 앱을 실행하면 새 버전을 자동으로 확인합니다.</p>
+            </section>}
+            {desktopAgent && /Windows/i.test(navigator.userAgent) && <section className="settings-section">
+              <div className="settings-section-heading">
+                <h3>에이전트 연결</h3>
+                <span className={'settings-status' + (desktopAgent.local === 'connected' ? ' connected' : '')} role="status">
+                  {desktopAgent.local === 'connected' ? '로컬 연결됨' : desktopAgent.local === 'unavailable' ? '연결 확인 필요' : '연결 전'}
+                </span>
+              </div>
+              <p className="settings-help">모아 캡처에서 Codex 연결을 승인하면 모아 창을 닫아도 에이전트가 메모를 작성할 수 있어요. 오프라인에서는 로컬 모델이 필요합니다.</p>
+              {desktopAgent.local === 'connected' ? <>
+                <p className="settings-help">
+                  {desktopAgent.cloud === 'connected' ? '동기화를 켰어요. PC가 다시 연결되면 에이전트의 변경 사항을 전송합니다.'
+                    : desktopAgent.cloud === 'unavailable' ? '로컬 저장은 사용할 수 있어요. Supabase 동기화 설정을 확인해 주세요.'
+                    : '휴대폰에서도 변경을 보려면 동기화 탭에서 같은 계정으로 로그인하세요.'}
+                </p>
+                {desktopAgent.cloud === 'unavailable' && <button type="button" className="button secondary" disabled={occupied} onClick={() => void run('desktop-retry', desktopAgent.retry)}>
+                  <RefreshCw size={16} /> 동기화 다시 확인
+                </button>}
+              </> : <>
+                <div className="settings-actions">
+                  <a className="button secondary" href="moa-agent://connect">모아 캡처에서 연결 시작</a>
+                </div>
+                <form className="settings-inline-form" onSubmit={event => {
+                  event.preventDefault()
+                  void run('desktop-pair', async () => {
+                    await desktopAgent.connect(desktopCode)
+                    setDesktopCode('')
+                  }, '이 PC의 에이전트 연결이 완료됐어요.')
+                }}>
+                  <label className="settings-field">
+                    <span>연결 코드</span>
+                    <input value={desktopCode} onChange={event => setDesktopCode(event.target.value.replace(/\D/g, '').slice(0, 8))}
+                      placeholder="숫자 8자리" inputMode="numeric" autoComplete="off" disabled={occupied} required />
+                  </label>
+                  <button type="submit" className="button primary" disabled={occupied || desktopCode.length !== 8}>
+                    {busy === 'desktop-pair' ? '연결하는 중…' : '이 PC에서 연결'}
+                  </button>
+                </form>
+                <p className="settings-help">연결 화면이 열리지 않으면 모아 캡처를 최신 버전으로 업데이트해 주세요.</p>
+              </>}
             </section>}
           </>}
 

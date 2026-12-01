@@ -24,6 +24,8 @@ export interface Note extends NoteContent {
   dirty: boolean
   originDeviceId: string
   cloudOwnerId: string | null
+  agentMutation?: 'create' | 'update' | 'trash' | null
+  agentEditVersion?: string | null
 }
 export interface StoredAttachment extends Attachment {
   blob: Blob

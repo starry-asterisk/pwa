@@ -54,6 +54,7 @@ public sealed class EdgeWindow : Window
             AddItem(mode.Label, () => capture(mode.Mode));
         menu.Items.Add(new Separator());
         AddItem("모아 열기", MoaPwaLauncher.Open);
+        AddItem("에이전트 연결", LocalAgentLinkWindow.Open);
         menu.Items.Add(new Separator());
         AddItem("버튼 위치 초기화", ResetPosition);
         AddItem("업데이트 확인", checkUpdates);

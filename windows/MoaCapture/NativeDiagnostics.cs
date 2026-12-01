@@ -24,6 +24,7 @@ public static class NativeDiagnostics
         {
             CheckSyntheticCoordinates();
             CheckHandoffDirectories();
+            CheckLocalAgentStore();
             var panel = new StackPanel { Margin = new Thickness(36), Background = Brushes.White };
             panel.Children.Add(new TextBlock { Text = "MOA CAPTURE TEST 12345", FontSize = 34, FontWeight = FontWeights.Bold, Foreground = Brushes.Black });
             panel.Children.Add(new TextBlock { Text = "모아 화면 캡처 테스트", FontSize = 25, FontFamily = new FontFamily("Malgun Gothic"), Foreground = Brushes.Black, Margin = new Thickness(0, 24, 0, 0) });
@@ -145,7 +146,8 @@ public static class NativeDiagnostics
                     idempotentRetry = true,
                     downloadsAndDocumentsFallback = true,
                     protectedPathRejected = true,
-                    explicitHandoffDirectory = true
+                    explicitHandoffDirectory = true,
+                    localAgentStore = true
                 },
                 monitorCount = snapshots.Count,
                 width = capture.Width,
@@ -171,6 +173,53 @@ public static class NativeDiagnostics
             session?.Cancel();
             fixture?.Close();
         }
+    }
+
+    private static void CheckLocalAgentStore()
+    {
+        string path = Path.Combine(AppPaths.DataDirectory, $"local-agent-check-{Guid.NewGuid():N}.sqlite3");
+        var store = new LocalNoteStore(path);
+        var ownerId = Guid.NewGuid().ToString();
+        var deviceId = Guid.NewGuid().ToString();
+        store.ApplyBrowserState(JsonSerializer.SerializeToElement(new
+        {
+            context = new { ownerId, deviceId, syncEnabled = true },
+        }));
+
+        var created = store.CreateAgentNote("로컬 저장소 확인", "초기 내용", ["모아"]);
+        Require(created.CloudOwnerId == ownerId && created.AgentMutation == "create", "Agent creation lost its linked account.");
+        var firstEdit = store.UpdateAgentNote(created.Id, created.Version, null, "첫 번째 수정", null);
+        Require(firstEdit.AgentEditVersion == firstEdit.Version, "Agent revision was not recorded.");
+
+        var current = store.UpdateAgentNote(created.Id, firstEdit.Version, null, "최신 수정", null);
+        Require(store.AcknowledgeCloudSave(firstEdit, firstEdit with { BaseVersion = firstEdit.Version, Dirty = false, AgentMutation = null, AgentEditVersion = null }),
+            "A cloud acknowledgement did not update the newer revision's baseline.");
+        var reopened = new LocalNoteStore(path);
+        var saved = reopened.Get(created.Id);
+        Require(saved is not null && saved.Version == current.Version && saved.BaseVersion == firstEdit.Version
+            && saved.AgentEditVersion == current.Version && saved.Body == "최신 수정",
+            "A cloud acknowledgement overwrote a newer local revision.");
+
+        bool conflict = false;
+        try
+        {
+            reopened.ApplyBrowserState(JsonSerializer.SerializeToElement(new
+            {
+                deletes = new[] { new { id = created.Id, expectedVersion = firstEdit.Version } },
+            }));
+        }
+        catch (LocalNoteConflictException) { conflict = true; }
+        Require(conflict && reopened.Get(created.Id) is not null, "A stale browser request deleted the current note.");
+        var trashed = reopened.TrashAgentNote(created.Id, current.Version);
+        Require(trashed.DeletedAt is not null && trashed.AgentMutation == "trash" && trashed.AgentEditVersion is null,
+            "Trashing a local note did not preserve recoverable data.");
+
+        reopened.ApplyBrowserState(JsonSerializer.SerializeToElement(new
+        {
+            context = new { ownerId = Guid.NewGuid().ToString(), deviceId, syncEnabled = true },
+        }));
+        Require(reopened.GetAgentNote(created.Id) is null && reopened.ReadBrowserState().Notes.Length == 0,
+            "The agent exposed a note from another cloud account.");
     }
 
     private static void CheckHandoffDirectories()

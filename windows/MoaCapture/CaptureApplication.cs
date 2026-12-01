@@ -68,6 +68,7 @@ public sealed class CaptureApplication : Application
                 edge.PlaceInitial();
             }
         })));
+        menu.Items.Add("에이전트 연결", null, (_, _) => Dispatcher.BeginInvoke(new Action(LocalAgentLinkWindow.Open)));
         menu.Items.Add("업데이트 확인", null, (_, _) => Dispatcher.BeginInvoke(new Action(() => _ = ShowUpdatesAsync())));
         menu.Items.Add("종료", null, (_, _) => Dispatcher.BeginInvoke(new Action(RequestExit)));
         trayIcon = Brand.CreateTrayIcon();

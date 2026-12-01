@@ -1,5 +1,5 @@
 import { strFromU8, strToU8, unzipSync, zip, type AsyncZippable } from 'fflate'
-import { attachmentMetadata, db, getDeviceId } from './db'
+import { attachmentMetadata, db, getDeviceId, writeNoteTransaction } from './db'
 import { downloadBlob, MAX_IMAGE_BYTES, MAX_STORED_IMAGE_BYTES, readImageHeader } from './media'
 import { isMp4, MAX_RECORDING_BYTES, validRecordingDimensions } from './recording'
 import type { Attachment, Note, NoteContent, StoredAttachment } from '../types'
@@ -199,9 +199,9 @@ export async function importBackup(file: File): Promise<{ notes: number; images:
     attachments: note.attachments.map((image) => ({ ...image, id: attachmentIds.get(image.id)! })),
   }))
   // New IDs preserve all existing notes. No cloud identity or credentials are restored.
-  await db.transaction('rw', db.notes, db.images, async () => {
+  await writeNoteTransaction(notes.map(note => note.id), async () => {
     await db.images.bulkAdd(stored)
     await db.notes.bulkAdd(notes)
-  })
+  }, [db.images])
   return { notes: notes.length, images: manifest.images.length, ...(manifest.videos?.length ? { recordings: manifest.videos.length } : {}) }
 }

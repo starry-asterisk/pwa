@@ -7,6 +7,7 @@ public static class AppPaths
 {
     public static string DataDirectory { get; private set; } = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "MoaCaptureData");
     private static string? explicitDataDirectory;
+    internal static bool UsingExplicitDataDirectory => explicitDataDirectory is not null;
 
     public static string GetHandoffDirectory() => CaptureFileStorage.GetDirectory(explicitDataDirectory);
 

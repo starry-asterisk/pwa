@@ -282,6 +282,63 @@ test('note CAS, owner isolation, malformed data and image/subscription access', 
       assert.equal(await ack([inFlightName]), 0)
       assert.deepEqual(await pending(), [])
     })
+
+    await t.test('native agent sync uses a revocable owner device token and claims an edit once', async () => {
+      await db.exec('reset role;')
+      await db.exec(await readFile(new URL('../migrations/202612010001_moa_agent_sync.sql', import.meta.url), 'utf8'))
+      const localId = '20000000-0000-4000-8000-000000000009'
+      const otherDevice = '30000000-0000-4000-8000-000000000009'
+      const setRole = async role => db.exec('reset role; set role ' + role)
+      const token = async id => (await db.query('select public.create_moa_agent_token($1) as token', [id])).rows[0].token
+      const send = async (key, data, version, previous, operation) => (await db.query(
+        'select public.save_moa_agent_note($1, $2, $3::jsonb, $4, $5, $6) as value',
+        [key, localId, JSON.stringify(data), version, previous, operation],
+      )).rows[0].value
+      const claim = async (key, version) => (await db.query(
+        'select public.claim_moa_agent_edit_notice($1, $2, $3) as value', [key, localId, version],
+      )).rows[0].value
+
+      await setRole('anon')
+      await assert.rejects(token(deviceId), /permission denied/)
+      await asOwner(ownerB)
+      const keyB = await token(deviceId)
+      await asOwner(ownerA)
+      const keyA = await token(deviceId)
+      const otherKeyA = await token(otherDevice)
+      assert.match(keyA, /^[0-9a-f]{64}$/)
+      await setRole('anon')
+      await assert.rejects(send('0'.repeat(64), content, versionA, null, 'create'), /Invalid device credential/)
+      await assert.rejects(claim(keyA, versionA), /permission denied/)
+      const created = await send(keyA, content, versionA, null, 'create')
+      assert.equal(created.note.owner_id, ownerA)
+      assert.equal(created.notify, undefined)
+      assert.deepEqual(await send(keyB, content, versionB, versionA, 'update'), { status: 'missing' })
+
+      const edited = { ...content, title: '오프라인에서 수정한 회의록' }
+      const saved = await send(keyA, edited, versionB, versionA, 'update')
+      assert.equal(saved.note.data.title, edited.title)
+      assert.equal(saved.notify, true)
+      assert.deepEqual(await send(keyA, edited, versionB, versionA, 'update'), saved)
+      await setRole('service_role')
+      assert.equal(await claim(keyB, versionB), null)
+      assert.equal(await claim(otherKeyA, versionB), null)
+      assert.deepEqual(await claim(keyA, versionB), {
+        id: localId, owner_id: ownerA, version: versionB, origin_device_id: deviceId,
+      })
+      assert.equal(await claim(keyA, versionB), null)
+
+      await setRole('anon')
+      const trashed = await send(keyA, { ...edited, deletedAt: '2026-12-01T00:00:00Z' }, versionC, versionB, 'trash')
+      assert.equal(trashed.note.data.deletedAt, '2026-12-01T00:00:00Z')
+      assert.equal(trashed.notify, undefined)
+      await asOwner(ownerB)
+      assert.deepEqual((await db.query('select id from public.notes where id = $1', [localId])).rows, [])
+      await asOwner(ownerA)
+      const revoked = await db.query('select public.revoke_moa_agent_token($1) as revoked', [deviceId])
+      assert.equal(revoked.rows[0].revoked, true)
+      await setRole('anon')
+      await assert.rejects(send(keyA, content, versionA, versionC, 'update'), /Invalid device credential/)
+    })
   } finally {
     await db.close()
   }

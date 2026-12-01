@@ -2,6 +2,7 @@ import {
   equalSecret,
   type PushSubscriptionData,
   readNoteInsert,
+  readNoteRecord,
   UUID,
   validSubscription,
 } from "./validation.ts";
@@ -110,9 +111,15 @@ export function createNotifyHandler(
       return response(503, { error: "Notification service is not configured" });
     }
     const suppliedSecret = request.headers.get("x-webhook-secret") || "";
-    if (
-      suppliedSecret.length > 1024 || !await equalSecret(suppliedSecret, secret)
-    ) {
+    const agentToken = request.headers.get("x-moa-agent-token");
+    if (agentToken !== null) {
+      if (!/^[0-9a-f]{64}$/.test(agentToken)) {
+        return response(401, { error: "Unauthorized" });
+      }
+      if (Number(request.headers.get("content-length") || 0) > 1024) {
+        return response(413, { error: "Payload too large" });
+      }
+    } else if (suppliedSecret.length > 1024 || !await equalSecret(suppliedSecret, secret)) {
       return response(401, { error: "Unauthorized" });
     }
     if (Number(request.headers.get("content-length") || 0) > MAX_BODY_BYTES) {
@@ -121,7 +128,7 @@ export function createNotifyHandler(
 
     try {
       const raw = await request.text();
-      if (new TextEncoder().encode(raw).length > MAX_BODY_BYTES) {
+      if (new TextEncoder().encode(raw).length > (agentToken ? 1024 : MAX_BODY_BYTES)) {
         return response(413, { error: "Payload too large" });
       }
       let payload: unknown;
@@ -130,8 +137,8 @@ export function createNotifyHandler(
       } catch {
         return response(400, { error: "Invalid JSON" });
       }
-      const event = readNoteInsert(payload);
-      if (!event) {
+      let event = agentToken ? null : readNoteInsert(payload);
+      if (!agentToken && !event) {
         return response(400, { error: "Expected a public.notes INSERT event" });
       }
 
@@ -156,7 +163,6 @@ export function createNotifyHandler(
       ) {
         return response(503, { error: "Invalid application URL" });
       }
-      destination.searchParams.set("note", event.id);
       const headers = {
         apikey: serviceKey,
         authorization: `Bearer ${serviceKey}`,
@@ -169,11 +175,33 @@ export function createNotifyHandler(
         return url;
       };
 
+      if (agentToken) {
+        const edit = payload && typeof payload === "object" ? payload as Record<string, unknown> : {};
+        if (typeof edit.noteId !== "string" || !UUID.test(edit.noteId) ||
+            typeof edit.version !== "string" || !UUID.test(edit.version)) {
+          return response(400, { error: "Expected an agent edit version" });
+        }
+        const claim = await fetch(restUrl("rpc/claim_moa_agent_edit_notice", {}), {
+          method: "POST", headers: { ...headers, "content-type": "application/json" },
+          body: JSON.stringify({ p_token: agentToken, p_note_id: edit.noteId, p_version: edit.version }),
+          signal: AbortSignal.timeout(8_000),
+        });
+        if (claim.status === 401 || claim.status === 403) {
+          return response(401, { error: "Unauthorized" });
+        }
+        if (!claim.ok) throw new Error("Agent edit lookup failed");
+        const claimed = await claim.json();
+        if (claimed === null) return response(200, { sent: 0, skipped: true });
+        event = readNoteRecord(claimed);
+      }
+      if (!event) throw new Error("Invalid note event");
+      destination.searchParams.set("note", event.id);
+
       // Recheck ownership against the database instead of trusting a webhook body
       // to choose arbitrary recipients. Deleted notes do not produce notifications.
       const noteResponse = await fetch(
         restUrl("notes", {
-          select: "id,owner_id,data",
+          select: "id,owner_id,version,data",
           id: `eq.${event.id}`,
           owner_id: `eq.${event.owner_id}`,
           limit: "1",
@@ -184,12 +212,13 @@ export function createNotifyHandler(
       const notes = await noteResponse.json() as {
         id: string;
         owner_id: string;
+        version: string;
         data: NotePreviewData;
       }[];
       const note = notes[0];
       if (
         !note || note.id !== event.id || note.owner_id !== event.owner_id ||
-        !note.data || note.data.deletedAt
+        !note.data || note.data.deletedAt || (agentToken && note.version !== event.version)
       ) {
         return response(200, { sent: 0, skipped: true });
       }
@@ -213,8 +242,10 @@ export function createNotifyHandler(
       let sent = 0;
       let removed = 0;
       let failed = 0;
+      const preview = notificationPreview(note.data);
       const message = JSON.stringify({
-        ...notificationPreview(note.data),
+        ...preview,
+        ...(agentToken ? { body: "PC에서 메모를 수정했어요." } : {}),
         ownerId: note.owner_id,
         projectUrl: new URL(supabaseUrl).origin,
         tag: `note-${event.id}`,

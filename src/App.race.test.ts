@@ -216,6 +216,7 @@ describe('editor and synchronization races', () => {
   it('flushes a pending draft and closes the old account editor on sign-out', async () => {
     const note = await createNote(mocks.state.owner.id, { title: '비공개 메모', body: '이전 본문' })
     await mount()
+    await until(() => Boolean(container.querySelector('.note-card')))
     await click('.note-card')
     await until(() => Boolean(container.querySelector('[aria-label="메모 내용"]')))
     await act(async () => {

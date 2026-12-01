@@ -19,7 +19,12 @@ export function readNoteInsert(value: unknown): NoteInsert | null {
     !event.record || typeof event.record !== "object" ||
     Array.isArray(event.record)
   ) return null;
-  const record = event.record as Record<string, unknown>;
+  return readNoteRecord(event.record);
+}
+
+export function readNoteRecord(value: unknown): NoteInsert | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const record = value as Record<string, unknown>;
   for (const key of ["id", "owner_id", "version", "origin_device_id"]) {
     if (typeof record[key] !== "string" || !UUID.test(record[key])) return null;
   }

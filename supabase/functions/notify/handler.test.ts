@@ -36,6 +36,7 @@ const subscription = (path = "good") => ({
 let queries: { url: URL; method: string }[] = [];
 let sent: { endpoint: string; payload: Record<string, unknown> }[] = [];
 let lookupOwner = owner;
+let claimResult: typeof event.record | null = null;
 let deletedAt: string | null = null;
 let previewNote: Record<string, unknown>;
 let devices: { device_id: string; subscription: unknown }[] = [];
@@ -47,11 +48,17 @@ const fakeFetch = ((input: string | URL | Request, init?: RequestInit) => {
   if (method === "DELETE") {
     return Promise.resolve(new Response(null, { status: 204 }));
   }
+  if (url.pathname === "/rest/v1/rpc/claim_moa_agent_edit_notice") {
+    const result = claimResult;
+    claimResult = null;
+    return Promise.resolve(Response.json(result));
+  }
   if (url.pathname === "/rest/v1/notes") {
     return Promise.resolve(Response.json([
       {
         id: noteId,
         owner_id: lookupOwner,
+        version: event.record.version,
         data: { ...previewNote, deletedAt },
       },
     ]));
@@ -82,6 +89,7 @@ function reset() {
   queries = [];
   sent = [];
   lookupOwner = owner;
+  claimResult = null;
   deletedAt = null;
   previewNote = { title: "  장보기  ", body: "## 준비물\n- **우유**와 [빵](https://example.com/private)" };
   devices = [];
@@ -195,6 +203,28 @@ test("notifications bound long multi-codepoint Unicode previews", async () => {
   assert.equal(title, emoji.repeat(12) + "…");
   assert.equal(body, "한글".repeat(55) + "…");
   assert.ok(new TextEncoder().encode(JSON.stringify(sent[0].payload)).length < 1_500);
+});
+
+
+test("only claimed native edit revisions notify and a retry does not push again", async () => {
+  reset();
+  devices = [{ device_id: receiver, subscription: subscription() }];
+  claimResult = event.record;
+  const nativeRequest = (token = "a".repeat(64)) => new Request(
+    "https://test-project.supabase.co/functions/v1/notify", {
+      method: "POST",
+      headers: { "x-moa-agent-token": token, "content-type": "application/json" },
+      body: JSON.stringify({ noteId, version: event.record.version, ownerId: otherOwner }),
+    },
+  );
+  assert.equal((await handler(nativeRequest("bad"))).status, 401);
+  assert.equal(queries.length, 0);
+  assert.deepEqual(await (await handler(nativeRequest())).json(), { sent: 1, removed: 0, failed: 0 });
+  assert.deepEqual(await (await handler(nativeRequest())).json(), { sent: 0, skipped: true });
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].payload.title, "장보기");
+  assert.equal(sent[0].payload.body, "PC에서 메모를 수정했어요.");
+  assert.equal(sent[0].payload.ownerId, owner);
 });
 
 test("a mismatched database owner or deleted note prevents delivery", async () => {

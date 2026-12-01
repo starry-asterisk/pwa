@@ -1,5 +1,6 @@
 import Dexie, { type Table } from 'dexie'
 import type { Attachment, Note, NoteContent, StoredAttachment } from '../types'
+import { mirrorNoteWrites } from './desktop-notes'
 
 export interface Setting { key: string; value: unknown }
 interface NotePurge { id: string; ownerId: string }
@@ -34,7 +35,11 @@ export async function getDeviceId(): Promise<string> {
     return id
   })
 }
-export async function createNote(ownerId: string | null = null, initial: Partial<NoteContent> = {}, noteId: string = crypto.randomUUID()): Promise<Note> {
+export function writeNoteTransaction<T>(ids: string[] | null, execute: () => Promise<T>, extra: Table[] = []): Promise<T> {
+  return db.transaction('rw', [db.notes, db.settings, ...extra], () => mirrorNoteWrites(ids, execute))
+}
+
+export async function createNote(ownerId: string | null = null, initial: Partial<NoteContent> = {}, noteId: string = crypto.randomUUID(), files: StoredAttachment[] = []): Promise<Note> {
   const now = new Date().toISOString()
   const note: Note = {
     id: noteId, title: '', body: '', tags: [], pinned: false,
@@ -42,15 +47,19 @@ export async function createNote(ownerId: string | null = null, initial: Partial
     version: crypto.randomUUID(), baseVersion: null, dirty: true,
     originDeviceId: await getDeviceId(), cloudOwnerId: ownerId,
   }
-  await db.notes.add(note)
+  if (files.length) note.attachments = [...note.attachments, ...files.map(attachmentMetadata)]
+  await writeNoteTransaction([note.id], async () => {
+    if (files.length) await db.images.bulkPut(files)
+    await db.notes.add(note)
+  }, files.length ? [db.images] : [])
   return note
 }
 export async function updateNote(id: string, patch: Partial<NoteContent>): Promise<void> {
   const deviceId = await getDeviceId()
-  await db.transaction('rw', db.notes, async () => {
+  await writeNoteTransaction([id], async () => {
     const current = await db.notes.get(id)
     if (!current) throw new Error('메모를 찾을 수 없습니다.')
-    await db.notes.put({ ...current, ...patch, updatedAt: new Date().toISOString(),
+    await db.notes.put({ ...current, agentMutation: null, agentEditVersion: null, ...patch, updatedAt: new Date().toISOString(),
       version: crypto.randomUUID(), originDeviceId: deviceId, dirty: true })
   })
 }
@@ -60,13 +69,13 @@ export function attachmentMetadata(file: StoredAttachment): Attachment {
 }
 export async function attachFiles(noteId: string, files: StoredAttachment[]): Promise<void> {
   const deviceId = await getDeviceId()
-  await db.transaction('rw', db.notes, db.images, async () => {
+  await writeNoteTransaction([noteId], async () => {
     const note = await db.notes.get(noteId)
     if (!note) throw new Error('메모를 찾을 수 없습니다.')
     await db.images.bulkPut(files)
-    await db.notes.put({ ...note, attachments: [...note.attachments, ...files.map(attachmentMetadata)],
+    await db.notes.put({ ...note, agentMutation: null, agentEditVersion: null, attachments: [...note.attachments, ...files.map(attachmentMetadata)],
       updatedAt: new Date().toISOString(), version: crypto.randomUUID(), originDeviceId: deviceId, dirty: true })
-  })
+  }, [db.images])
 }
 export async function removeAttachment(noteId: string, imageId: string): Promise<void> {
   const note = await db.notes.get(noteId)
@@ -75,11 +84,11 @@ export async function removeAttachment(noteId: string, imageId: string): Promise
 export async function trashNotes(ids: string[], ownerId: string | null): Promise<number> {
   const deviceId = await getDeviceId()
   const now = new Date().toISOString()
-  return db.transaction('rw', db.notes, async () => {
+  return writeNoteTransaction(ids, async () => {
     const notes = (await db.notes.bulkGet([...new Set(ids)])).filter((note): note is Note =>
       note !== undefined && (note.cloudOwnerId === null || note.cloudOwnerId === ownerId) && note.deletedAt === null)
     await db.notes.bulkPut(notes.map(note => ({
-      ...note, deletedAt: now, pinned: false, updatedAt: now, version: crypto.randomUUID(), originDeviceId: deviceId, dirty: true,
+      ...note, agentMutation: null, agentEditVersion: null, deletedAt: now, pinned: false, updatedAt: now, version: crypto.randomUUID(), originDeviceId: deviceId, dirty: true,
     })))
     return notes.length
   })
@@ -114,7 +123,7 @@ async function removePurgedNotes(notes: Note[]): Promise<void> {
 }
 
 export async function purgeNotes(ids: string[], ownerId: string | null): Promise<number> {
-  return db.transaction('rw', [db.notes, db.images, db.settings, db.tombstones, db.pendingPurges], async () => {
+  return writeNoteTransaction(ids, async () => {
     const notes = (await db.notes.bulkGet([...new Set(ids)])).filter((note): note is Note =>
       note !== undefined && (note.cloudOwnerId === null || note.cloudOwnerId === ownerId) && note.deletedAt !== null)
     if (ownerId) {
@@ -126,12 +135,12 @@ export async function purgeNotes(ids: string[], ownerId: string | null): Promise
     }
     await removePurgedNotes(notes)
     return notes.length
-  })
+  }, [db.images, db.tombstones, db.pendingPurges])
 }
 
 /** Keep a local marker so an older in-flight download in another tab cannot restore a removed note. */
 export async function applyCloudPurges(ownerId: string, ids: string[]): Promise<number> {
-  return db.transaction('rw', [db.notes, db.images, db.settings, db.tombstones], async () => {
+  return writeNoteTransaction(ids, async () => {
     const notes = (await db.notes.bulkGet(ids)).filter((note): note is Note =>
       note !== undefined && note.cloudOwnerId === ownerId)
     const keys: NotePurgeKey[] = ids.map(id => [ownerId, id])
@@ -139,7 +148,7 @@ export async function applyCloudPurges(ownerId: string, ids: string[]): Promise<
     await db.tombstones.bulkPut(ids.flatMap((id, index) => existing[index] ? [] : [{ ownerId, id }]))
     await removePurgedNotes(notes)
     return notes.length
-  })
+  }, [db.images, db.tombstones])
 }
 
 export async function requestDurableStorage(): Promise<boolean> {

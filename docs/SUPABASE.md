@@ -124,6 +124,12 @@ Webhook 비밀값을 SQL 파일에 하드코딩하거나 GitHub Actions 공개 �
 
 알림이 오지 않으면 `push_subscriptions`에 B의 행이 있는지, Webhook이 INSERT에만 연결됐는지, 함수 Secrets가 모두 설정됐는지, 비밀 헤더가 일치하는지, Edge Function 로그에 실패 건수가 남는지 확인합니다. 함수 로그에는 구독 endpoint·키·메모 본문을 남기지 않습니다. Web Push는 OS·브라우저·네트워크 정책에 영향을 받으며 강제 종료나 알림 차단 상태에서 즉시 도착을 보장하지 않습니다. 앱을 다시 열면 서버 데이터로 재동기화합니다.
 
+## Windows 로컬 에이전트 동기화
+
+**SQL Editor → New query**에서 [Windows 에이전트 마이그레이션](../supabase/migrations/202612010001_moa_agent_sync.sql)을 한 번 실행한 후 기존 `notify` Edge Function의 `handler.ts`와 `validation.ts`를 최신 소스로 갱신합니다. 새 메모에 쓰는 INSERT 웹후크는 그대로 사용합니다.
+
+Windows를 처음 연결한 후 동기화를 켜면 기기와 계정에 묶인 동기화 권한이 등록됩니다. 에이전트 수정은 서버에서 같은 메모 리비전의 알림을 한 번만 처리합니다. 연결이 끊긴 동안에는 수정이 Windows에 저장되며, 전송에 필요한 원본 첨부가 PC 브라우저에만 있으면 모아를 열었을 때 첨부를 먼저 전송합니다.
+
 ## 8. 검증과 운영 범위
 
 로컬에서 webhook 입력·비밀 비교·Push 목적지 검증을 실행할 수 있습니다.

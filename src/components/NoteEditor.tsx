@@ -9,7 +9,7 @@ import ImageView, { VideoView } from './ImageView'
 import Markdown from './Markdown'
 import ShareDialog from './ShareDialog'
 
-export type NoteEditorHandle = { requestClose: () => void | Promise<void> }
+export type NoteEditorHandle = { requestClose: () => void | Promise<void>; flushDraft: () => Promise<void> }
 interface Props {
   note: Note
   onClose: () => void
@@ -107,7 +107,7 @@ export default function NoteEditor({ note, onClose, onPurge, purgeDialogOpen, no
       if (mounted.current) setClosing(false)
     }
   }
-  useImperativeHandle(ref, () => ({ requestClose: () => {
+  useImperativeHandle(ref, () => ({ flushDraft: flush, requestClose: () => {
     if (shareTarget) setShareTarget(null)
     else if (lightbox) setLightbox(null)
     else return close()

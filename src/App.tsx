@@ -3,7 +3,7 @@ import { useLiveQuery } from 'dexie-react-hooks'
 import { registerSW } from 'virtual:pwa-register'
 import type { Session, SupabaseClient, User } from '@supabase/supabase-js'
 import { Check, CheckCheck, Cloud, CloudOff, Download, FileText, FolderHeart, Hash, Image as ImageIcon, LayoutGrid, ListChecks, LoaderCircle, Menu, Pin, Plus, Search, Settings2, Sparkles, Trash2, Video, WifiOff, X } from 'lucide-react'
-import { attachFiles, createNote, db, formatBytes, getSetting, purgeNotes, setSetting, trashNotes, updateNote } from './lib/db'
+import { createNote, db, formatBytes, getSetting, purgeNotes, setSetting, trashNotes, updateNote } from './lib/db'
 import { createCloudClient, signOutCloud, subscribeToNoteChanges, validateCloudConfig } from './lib/cloud'
 import { clearCachedOwner, readCachedOwner, writeCachedOwner, type LocalOwner } from './lib/offline-owner'
 import { adoptLocalNotes, syncNotes } from './lib/sync'
@@ -15,6 +15,8 @@ import { loginSessionId } from './lib/login-session'
 import { clearPushPreviewOwner, updatePushPreviewOwner } from './lib/push-preview-owner'
 import { useNoteBackNavigation } from './lib/useNoteBackNavigation'
 import { useNoteLongPress } from './lib/useNoteLongPress'
+import { disableDesktopAgentCloud, useDesktopAgent } from './lib/useDesktopAgent'
+import { refreshDesktopNotes } from './lib/desktop-notes'
 import type { CloudConfig, Note, NoteFilter, StoredAttachment, StoredImage } from './types'
 import NoteEditor, { type NoteEditorHandle } from './components/NoteEditor'
 import SettingsDialog from './components/SettingsDialog'
@@ -132,6 +134,8 @@ export default function App() {
   }, [config.url, config.anonKey])
   const clientRef = useRef(client)
   clientRef.current = client
+  const desktopAgent = useDesktopAgent({ ownerId, config, client, authenticated, ready: configReady && authReady,
+    canRefresh: () => !editingRef.current && !deletingRef.current && !activeSync.current })
   const closeEditor = useCallback(() => {
     editingRef.current = null
     setEditorNote(null)
@@ -193,6 +197,10 @@ export default function App() {
       if (!active) return
       authReadyRef.current = true; setAuthReady(true)
       if (signedOut) {
+        if (!signingOutRef.current) {
+          const draft = noteEditor.current?.flushDraft().catch(() => {})
+          void Promise.resolve(draft).then(() => disableDesktopAgentCloud(null, null)).catch(() => {})
+        }
         explicitlySignedOut = true
         cachedOwner = null
         verifiedUserRef.current = null
@@ -268,6 +276,7 @@ export default function App() {
   const totalImageBytes = images.filter(image => currentImageIds.has(image.id)).reduce((sum, image) => sum + image.size, 0)
   const localCount = currentNotes.filter(note => note.cloudOwnerId === null).length
   const pendingCount = currentNotes.filter(note => note.dirty && note.cloudOwnerId === user?.id).length
+  const pendingBrowserCount = currentNotes.filter(note => note.dirty && !note.agentMutation && note.cloudOwnerId === user?.id).length
   const purgeQueue = useLiveQuery(async () => ({
     ownerId,
     count: ownerId ? await db.pendingPurges.where('ownerId').equals(ownerId).count() : 0,
@@ -317,6 +326,7 @@ export default function App() {
     setSyncing(true); setSyncError('')
     const work = (async () => {
       try {
+        await refreshDesktopNotes()
         const report = await syncNotes(currentClient, ownerId)
         if (userRef.current?.id !== ownerId || clientRef.current !== currentClient) return
         const now = new Date().toISOString()
@@ -390,10 +400,10 @@ export default function App() {
     return () => { clearTimeout(initial); clearInterval(interval); unsubscribe(); window.removeEventListener('focus', onFocus) }
   }, [client, user, authenticated, online, editorId, performSync])
   useEffect(() => {
-    if (!authenticated || (!pendingCount && !pendingPurgeCount) || syncing || !online || editorId || syncError || deleting) return
+    if (!authenticated || (!pendingBrowserCount && !pendingPurgeCount) || syncing || !online || editorId || syncError || deleting) return
     const timer = setTimeout(() => { void performSync() }, 1000)
     return () => clearTimeout(timer)
-  }, [authenticated, pendingCount, pendingPurgeCount, syncing, online, editorId, syncError, deleting, performSync])
+  }, [authenticated, pendingBrowserCount, pendingPurgeCount, syncing, online, editorId, syncError, deleting, performSync])
   function requestPurge(notes: Note[], fromEditor = false) {
     if (!notes.length || deletingRef.current) return
     setPurgeError('')
@@ -490,8 +500,7 @@ export default function App() {
           if (!isCurrent()) throw new Error('계정이 바뀌었습니다. 공유한 내용을 다시 열어 주세요.')
           const previous = windowsCaptureId ? await existing() : undefined
           if (previous) return previous
-          const created = await createNote(ownerId, { title: capture.title.slice(0, 200), body: capture.text }, windowsCaptureId)
-          if (attachments.length) await attachFiles(created.id, attachments)
+          const created = await createNote(ownerId, { title: capture.title.slice(0, 200), body: capture.text }, windowsCaptureId, attachments)
           if (!isCurrent()) throw new Error('계정이 바뀌었습니다. 공유한 내용을 다시 열어 주세요.')
           return await db.notes.get(created.id) ?? created
         })
@@ -525,6 +534,7 @@ export default function App() {
   }, [user, openPushedNote])
   async function saveConfig(next: CloudConfig | null) {
     const validated = next ? validateCloudConfig(next) : emptyConfig
+    if (config.url !== validated.url || config.anonKey !== validated.anonKey) await disableDesktopAgentCloud(client, userRef.current?.id ?? null)
     await db.transaction('rw', db.settings, async () => {
       const previous = await getSetting('cloud-config', defaultConfig)
       if (previous.url !== validated.url || previous.anonKey !== validated.anonKey) await clearPushPreviewOwner()
@@ -544,12 +554,14 @@ export default function App() {
     await performSync(true)
   }
   async function logout() {
+    await noteEditor.current?.flushDraft()
+    const previousOwner = userRef.current?.id ?? null
     signingOutRef.current = true
     verifiedUserRef.current = null
     setAuthenticated(false)
     applyUser(null)
     try {
-      await Promise.all([clearCachedOwner(config.url), updatePushPreviewOwner(config, defaultConfig, null)])
+      await Promise.all([clearCachedOwner(config.url), updatePushPreviewOwner(config, defaultConfig, null), disableDesktopAgentCloud(client, previousOwner)])
       if (client) await signOutCloud(client)
     } finally { signingOutRef.current = false }
   }
@@ -569,8 +581,7 @@ export default function App() {
       if (!isCurrent()) return null
       return db.transaction('rw', db.notes, db.images, db.settings, async () => {
         if (!isCurrent()) throw new Error('계정이 바뀌었습니다. 이미지를 다시 추가해 주세요.')
-        const note = await createNote(ownerId)
-        await attachFiles(note.id, processed)
+        const note = await createNote(ownerId, {}, undefined, processed)
         if (!isCurrent()) throw new Error('계정이 바뀌었습니다. 이미지를 다시 추가해 주세요.')
         return note
       })
@@ -674,7 +685,7 @@ export default function App() {
     </main>
     {selectedNote && <NoteEditor key={selectedNote.id} ref={noteEditor} note={selectedNote} onClose={closeEditor} onPurge={note => requestPurge([note], true)} purgeDialogOpen={purging?.editorId === selectedNote.id} notify={notify} />}
     {purging && <PurgeDialog count={purging.ids.length} cloud={purging.cloud} busy={deleting} error={purgeError} onCancel={() => setPurging(null)} onConfirm={() => void deleteNotes(purging.ids, purging)} />}
-    {settingsOpen && <SettingsDialog config={config} client={client} user={user} authenticated={authenticated && online} onSignOut={logout} onSaveConfig={saveConfig} onClose={() => setSettingsOpen(false)} notify={notify} onSync={() => performSync(true)} onAdopt={adopt} onWindowsCapture={importWindowsCapture} syncing={syncing} />}
+    {settingsOpen && <SettingsDialog config={config} client={client} user={user} authenticated={authenticated && online} onSignOut={logout} onSaveConfig={saveConfig} onClose={() => setSettingsOpen(false)} notify={notify} onSync={() => performSync(true)} onAdopt={adopt} onWindowsCapture={importWindowsCapture} desktopAgent={desktopAgent} syncing={syncing} />}
     {!editorId && !settingsOpen && !purging && !windowsCaptureIds.length && online && authenticated && client && pushLogin?.client === client && pushLogin.ownerId === user?.id &&
       <LoginPushPrompt key={pushLogin.id} client={client} projectUrl={config.url} ownerId={pushLogin.ownerId} sessionId={pushLogin.id} publicKey={config.vapidPublicKey} workerReady={pwaReady} />}
     {toast && <div className="toast" role="status"><Check size={17} /><span>{toast}</span><button className="icon-button" aria-label="알림 닫기" onClick={() => setToast('')}><X size={15} /></button></div>}

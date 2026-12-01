@@ -174,6 +174,21 @@ describe('local-first cloud synchronization', () => {
     expect(report.uploaded).toBe(1)
   })
 
+  it('uploads browser-cached attachments without replaying a native agent edit through the generic write RPC', async () => {
+    const attachment = { id: crypto.randomUUID(), name: '사진.webp', size: 4, width: 10, height: 10,
+      mime: 'image/webp' as const, createdAt: new Date().toISOString() }
+    const note = await createNote(ownerId, { title: '에이전트가 바꾼 메모', attachments: [attachment] })
+    await db.images.put({ ...attachment, blob: new Blob(['webp'], { type: 'image/webp' }) })
+    await db.notes.update(note.id, { agentMutation: 'update', agentEditVersion: note.version })
+    const cloud = fakeCloud()
+
+    await syncNotes(cloud.client, ownerId)
+
+    expect(cloud.calls).toEqual(['upload'])
+    expect(cloud.remote.has(note.id)).toBe(false)
+    expect(await db.notes.get(note.id)).toMatchObject({ dirty: true, agentMutation: 'update' })
+  })
+
   it('keeps recordings local on the old schema, then uploads and pulls the MP4 with its note', async () => {
     const media = { id: crypto.randomUUID(), name: 'recording.mp4', size: 16, width: 640, height: 360,
       mime: 'video/mp4' as const, createdAt: new Date().toISOString() }

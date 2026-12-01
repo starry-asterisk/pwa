@@ -1,6 +1,6 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import type { Attachment, CloudNote, Note, NoteContent, StoredAttachment, SyncReport } from '../types'
-import { applyCloudPurges, attachmentPath, db, getDeviceId, imageMarker, removeUnusedAttachments } from './db'
+import { applyCloudPurges, attachmentPath, db, getDeviceId, imageMarker, removeUnusedAttachments, writeNoteTransaction } from './db'
 import { createPurgeSync, isAttachmentPath } from './purge-sync'
 import { MAX_RECORDING_BYTES, validRecordingDimensions } from './recording'
 
@@ -121,10 +121,12 @@ async function storeDownloads(ownerId: string, files: StoredAttachment[]): Promi
 /** Called only after the user explicitly connects existing local notes to this account. */
 export async function adoptLocalNotes(ownerId: string): Promise<number> {
   if (!uuidPattern.test(ownerId)) throw new Error('계정 식별자가 올바르지 않습니다.')
-  return db.transaction('rw', db.notes, async () => {
+  const deviceId = await getDeviceId()
+  return writeNoteTransaction(null, async () => {
     const notes = await db.notes.filter(note => note.cloudOwnerId === null).toArray()
     for (const note of notes) {
-      await db.notes.put({ ...note, cloudOwnerId: ownerId, baseVersion: null, dirty: true })
+      await db.notes.put({ ...note, cloudOwnerId: ownerId, baseVersion: null, dirty: true, version: crypto.randomUUID(),
+        originDeviceId: deviceId, agentMutation: null, agentEditVersion: null })
     }
     return notes.length
   })
@@ -169,7 +171,7 @@ async function runSync(client: SupabaseClient, ownerId: string): Promise<SyncRep
     const now = new Date().toISOString()
     const copyId = crypto.randomUUID()
     const copyVersion = crypto.randomUUID()
-    return db.transaction('rw', [db.notes, db.images, db.settings, db.tombstones], async () => {
+    return writeNoteTransaction([snapshot.id, copyId], async () => {
       if (await db.tombstones.get([ownerId, snapshot.id])) return null
       const current = await db.notes.get(snapshot.id)
       // A newer keystroke must survive an in-flight request. Retry on the next sync instead.
@@ -184,11 +186,11 @@ async function runSync(client: SupabaseClient, ownerId: string): Promise<SyncRep
       await db.notes.put(copy)
       await db.notes.put(localNote(remote))
       return copy
-    })
+    }, [db.images, db.tombstones])
   }
 
   async function replaceRetiredAttachments(snapshot: Note, paths: string[]): Promise<boolean> {
-    return db.transaction('rw', db.notes, db.images, db.settings, async () => {
+    return writeNoteTransaction([snapshot.id], async () => {
       const current = await db.notes.get(snapshot.id)
       if (!current || current.version !== snapshot.version || current.cloudOwnerId !== ownerId) return false
       const retired = new Set(paths)
@@ -209,7 +211,7 @@ async function runSync(client: SupabaseClient, ownerId: string): Promise<SyncRep
       await db.notes.put({ ...current, attachments, version: crypto.randomUUID(), originDeviceId: deviceId, dirty: true })
       await removeUnusedAttachments([{ attachments: removed, cloudOwnerId: ownerId }])
       return true
-    })
+    }, [db.images])
   }
 
   async function uploadNote(id: string, allowConflict = true, repairsLeft = maxAttachmentRepairs): Promise<void> {
@@ -229,6 +231,9 @@ async function runSync(client: SupabaseClient, ownerId: string): Promise<SyncRep
       }
       // Save still registers files uploaded by this older snapshot for cleanup.
     }
+    // Keep the native worker responsible for agent mutations and their notification receipts.
+    // Media is still cached in this browser, so immutable uploads above can unblock that worker.
+    if (snapshot.agentMutation) return
     await assertSession(client, ownerId)
     const { data, error } = await client.rpc('save_note', {
       p_id: snapshot.id, p_data: noteContent(snapshot), p_version: snapshot.version,
@@ -264,7 +269,7 @@ async function runSync(client: SupabaseClient, ownerId: string): Promise<SyncRep
       return
     }
     if (remote.version !== snapshot.version) throw new Error('클라우드 저장 버전이 일치하지 않습니다.')
-    await db.transaction('rw', db.notes, async () => {
+    await writeNoteTransaction([id], async () => {
       const current = await db.notes.get(id)
       if (!current || current.cloudOwnerId !== ownerId) return
       // Acknowledge the sent version without marking newer local edits as synchronized.
@@ -303,9 +308,10 @@ async function runSync(client: SupabaseClient, ownerId: string): Promise<SyncRep
         throw new Error('다른 계정의 로컬 메모와 식별자가 겹칩니다. 데이터를 내보낸 뒤 계정을 확인해 주세요.')
       }
       if (snapshot?.dirty) {
+        if (snapshot.agentMutation) continue
         if (snapshot.version === remote.version) {
           await assertSession(client, ownerId)
-          await db.transaction('rw', db.notes, async () => {
+          await writeNoteTransaction([snapshot.id], async () => {
             const current = await db.notes.get(snapshot.id)
             if (current?.cloudOwnerId === ownerId && current.version === snapshot.version) {
               await db.notes.put({ ...current, baseVersion: remote.version, dirty: false })
@@ -325,14 +331,14 @@ async function runSync(client: SupabaseClient, ownerId: string): Promise<SyncRep
       const files = await downloadsFor(remote)
       if (!files) continue
       await assertSession(client, ownerId)
-      const applied = await db.transaction('rw', [db.notes, db.images, db.settings, db.tombstones], async () => {
+      const applied = await writeNoteTransaction([remote.id], async () => {
         if (await db.tombstones.get([ownerId, remote.id])) return false
         const current = await db.notes.get(remote.id)
         if (current && (current.cloudOwnerId !== ownerId || current.dirty || current.version !== snapshot?.version)) return false
         await storeDownloads(ownerId, files)
         await db.notes.put(localNote(remote))
         return true
-      })
+      }, [db.images, db.tombstones])
       if (applied) report.downloaded++
     }
     if (data.length < pageSize) break
