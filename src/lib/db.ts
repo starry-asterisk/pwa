@@ -36,7 +36,8 @@ export async function getDeviceId(): Promise<string> {
   })
 }
 export function writeNoteTransaction<T>(ids: string[] | null, execute: () => Promise<T>, extra: Table[] = []): Promise<T> {
-  return db.transaction('rw', [db.notes, db.settings, ...extra], () => mirrorNoteWrites(ids, execute))
+  // Dexie uses the async callback to track nested awaits until the transaction settles.
+  return db.transaction('rw', [db.notes, db.settings, ...extra], async () => await mirrorNoteWrites(ids, execute))
 }
 
 export async function createNote(ownerId: string | null = null, initial: Partial<NoteContent> = {}, noteId: string = crypto.randomUUID(), files: StoredAttachment[] = []): Promise<Note> {

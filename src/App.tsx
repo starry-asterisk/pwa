@@ -1,8 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useLiveQuery } from 'dexie-react-hooks'
-import { registerSW } from 'virtual:pwa-register'
 import type { Session, SupabaseClient, User } from '@supabase/supabase-js'
-import { Check, CheckCheck, Cloud, CloudOff, Download, FileText, FolderHeart, Hash, Image as ImageIcon, LayoutGrid, ListChecks, LoaderCircle, Menu, Pin, Plus, Search, Settings2, Sparkles, Trash2, Video, WifiOff, X } from 'lucide-react'
+import { Check, CheckCheck, Cloud, CloudOff, Download, FileText, FolderHeart, Hash, Image as ImageIcon, LayoutGrid, ListChecks, LoaderCircle, Menu, Pin, Plus, RefreshCw, Search, Settings2, Sparkles, Trash2, TriangleAlert, Video, WifiOff, X } from 'lucide-react'
 import { createNote, db, formatBytes, getSetting, purgeNotes, setSetting, trashNotes, updateNote } from './lib/db'
 import { createCloudClient, signOutCloud, subscribeToNoteChanges, validateCloudConfig } from './lib/cloud'
 import { clearCachedOwner, readCachedOwner, writeCachedOwner, type LocalOwner } from './lib/offline-owner'
@@ -15,6 +14,7 @@ import { loginSessionId } from './lib/login-session'
 import { clearPushPreviewOwner, updatePushPreviewOwner } from './lib/push-preview-owner'
 import { useNoteBackNavigation } from './lib/useNoteBackNavigation'
 import { useNoteLongPress } from './lib/useNoteLongPress'
+import { usePwaUpdate } from './lib/usePwaUpdate'
 import { disableDesktopAgentCloud, useDesktopAgent } from './lib/useDesktopAgent'
 import { refreshDesktopNotes } from './lib/desktop-notes'
 import type { CloudConfig, Note, NoteFilter, StoredAttachment, StoredImage } from './types'
@@ -35,6 +35,16 @@ const navigation = [
   { id: 'images', name: '이미지 모아보기', icon: ImageIcon },
   { id: 'trash', name: '휴지통', icon: Trash2 },
 ] as const
+const updateMessages = {
+  checking: { message: '새 버전을 확인하는 중…', action: null },
+  downloading: { message: '업데이트를 다운로드하는 중…', action: null },
+  ready: { message: '새 버전이 준비됐어요.', action: '업데이트' },
+  applying: { message: '새 버전을 적용하는 중…', action: '적용 중' },
+  reload: { message: '앱을 다시 열면 새 버전으로 바뀌어요.', action: '다시 열기' },
+  'check-error': { message: '새 버전을 확인하지 못했어요.', action: '다시 시도' },
+  'download-error': { message: '업데이트를 다운로드하지 못했어요.', action: '다시 시도' },
+  'apply-error': { message: '새 버전을 적용하지 못했어요.', action: '다시 시도' },
+} as const
 function hasImage(note: Note) { return note.attachments.some(attachment => attachment.mime === 'image/webp') }
 function noteTitle(note: Note) { return note.title.trim() || note.body.trim().split('\n')[0].replace(/^#+\s*/, '').slice(0, 80) || '제목 없는 메모' }
 function excerpt(body: string) { return body.replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1').replace(/\[([^\]]*)\]\([^)]*\)/g, '$1').replace(/^[#>*-]+\s*/gm, '').replace(/[`*_~]/g, '').trim() }
@@ -88,8 +98,6 @@ export default function App() {
   const [lastSynced, setLastSynced] = useState<string | null>(null)
   const [toast, setToast] = useState('')
   const [installEvent, setInstallEvent] = useState<InstallEvent | null>(null)
-  const [updateReady, setUpdateReady] = useState(false)
-  const [pwaReady, setPwaReady] = useState(false)
   const [sort, setSort] = useState<'updated' | 'created' | 'title'>('updated')
   const [gridView, setGridView] = useState(true)
   const searchRef = useRef<HTMLInputElement>(null)
@@ -107,12 +115,15 @@ export default function App() {
   const [windowsCaptureIds, setWindowsCaptureIds] = useState<string[]>([])
   const [windowsCaptureOpenError, setWindowsCaptureOpenError] = useState('')
   const recoveryCaptureInput = useRef<HTMLInputElement>(null)
-  const updateWorker = useRef<((reloadPage?: boolean) => Promise<void>) | null>(null)
   const notify = useCallback((message: string) => {
     clearTimeout(toastTimer.current)
     setToast(message)
     toastTimer.current = setTimeout(() => setToast(''), 5000)
   }, [])
+  const { pwaReady, updateState, update } = usePwaUpdate(notify, () => !editingRef.current && !deletingRef.current)
+  const updateToast = updateState === 'idle' || editorId || settingsOpen || purging ? null : updateMessages[updateState]
+  const updateBusy = updateState === 'checking' || updateState === 'downloading' || updateState === 'applying'
+  const updateError = updateState.endsWith('-error')
   const queueWindowsCapture = useCallback(({ id }: SharedCapture) => {
     setWindowsCaptureIds(ids => ids.includes(id) ? ids : [...ids, id])
   }, [])
@@ -170,7 +181,6 @@ export default function App() {
     const handleInstall = (event: Event) => { event.preventDefault(); setInstallEvent(event as InstallEvent) }
     window.addEventListener('online', handleOnline); window.addEventListener('offline', handleOnline)
     window.addEventListener('beforeinstallprompt', handleInstall)
-    updateWorker.current = registerSW({ onNeedRefresh() { setUpdateReady(true) }, onOfflineReady() { setPwaReady(true) }, onRegisteredSW() { void navigator.serviceWorker.ready.then(() => setPwaReady(true)) }, onRegisterError() { notify('오프라인 준비에 실패했습니다. 온라인 상태에서 새로고침해 주세요.') } })
     return () => { window.removeEventListener('online', handleOnline); window.removeEventListener('offline', handleOnline); window.removeEventListener('beforeinstallprompt', handleInstall); clearTimeout(toastTimer.current) }
   }, [notify])
   useEffect(() => {
@@ -688,8 +698,17 @@ export default function App() {
     {settingsOpen && <SettingsDialog config={config} client={client} user={user} authenticated={authenticated && online} onSignOut={logout} onSaveConfig={saveConfig} onClose={() => setSettingsOpen(false)} notify={notify} onSync={() => performSync(true)} onAdopt={adopt} onWindowsCapture={importWindowsCapture} desktopAgent={desktopAgent} syncing={syncing} />}
     {!editorId && !settingsOpen && !purging && !windowsCaptureIds.length && online && authenticated && client && pushLogin?.client === client && pushLogin.ownerId === user?.id &&
       <LoginPushPrompt key={pushLogin.id} client={client} projectUrl={config.url} ownerId={pushLogin.ownerId} sessionId={pushLogin.id} publicKey={config.vapidPublicKey} workerReady={pwaReady} />}
-    {toast && <div className="toast" role="status"><Check size={17} /><span>{toast}</span><button className="icon-button" aria-label="알림 닫기" onClick={() => setToast('')}><X size={15} /></button></div>}
-    {updateReady && <div className="update-toast" role="status"><span>새 버전이 준비됐어요.</span><button disabled={Boolean(editorId)} onClick={() => void updateWorker.current?.(true)}>{editorId ? '메모를 마치면 업데이트' : '업데이트'}</button></div>}
+    {(toast || updateToast) && <div className="notification-stack">
+      {updateToast && <div className={`update-toast${updateError ? ' update-error' : ''}`}>
+        <div className="update-toast-status" role="status">
+          {updateBusy ? <LoaderCircle size={19} className="spin" aria-hidden="true" />
+            : updateError ? <TriangleAlert size={19} aria-hidden="true" /> : <RefreshCw size={19} aria-hidden="true" />}
+          <span>{updateToast.message}</span>
+        </div>
+        {updateToast.action && <button type="button" className="update-action" disabled={updateBusy} onClick={update}>{updateToast.action}</button>}
+      </div>}
+      {toast && <div className="toast" role="status"><Check size={17} /><span>{toast}</span><button className="icon-button" aria-label="알림 닫기" onClick={() => setToast('')}><X size={15} /></button></div>}
+    </div>}
     {!settingsOpen && installEvent && <button className="install-chip" onClick={() => void install()}><Download size={15} />앱으로 설치</button>}
   </div>
 }
