@@ -25,6 +25,7 @@ public static class NativeDiagnostics
             CheckSyntheticCoordinates();
             CheckHandoffDirectories();
             CheckLocalAgentStore();
+            CheckQuickNotes();
             CheckInstalledAgentExecutable();
             var panel = new StackPanel { Margin = new Thickness(36), Background = Brushes.White };
             panel.Children.Add(new TextBlock { Text = "MOA CAPTURE TEST 12345", FontSize = 34, FontWeight = FontWeights.Bold, Foreground = Brushes.Black });
@@ -240,6 +241,33 @@ public static class NativeDiagnostics
             "The agent exposed a note from another cloud account.");
     }
 
+    private static void CheckQuickNotes()
+    {
+        string path = Path.Combine(AppPaths.DataDirectory, $"quick-note-check-{Guid.NewGuid():N}.sqlite3");
+        var store = new LocalNoteStore(path);
+        const string text = "첫 줄\r\n다음 줄";
+        var (local, connected) = store.CreateQuickNote(text, browserLinked: false);
+        Require(!connected && local.CloudOwnerId is null && local.Title == "" && local.Body == text,
+            "An unpaired quick note was not saved with its original text on this PC.");
+
+        string ownerId = Guid.NewGuid().ToString("D");
+        string deviceId = Guid.NewGuid().ToString("D");
+        var reopened = new LocalNoteStore(path);
+        reopened.ApplyBrowserState(JsonSerializer.SerializeToElement(new { context = new { ownerId, deviceId, syncEnabled = true } }));
+        Require(reopened.ReadBrowserState().Notes.Any(note => note.Id == local.Id && note.Body == text),
+            "Connecting Moa did not make the local quick note visible.");
+
+        var (linked, paired) = reopened.CreateQuickNote("연결 메모", browserLinked: true);
+        Require(paired && linked.CloudOwnerId == ownerId && linked.OriginDeviceId == deviceId && linked.Dirty
+            && linked.AgentMutation == "create", "A linked quick note did not enter the existing synchronization queue.");
+        var (unpaired, stillConnected) = reopened.CreateQuickNote("연결 해제 후 메모", browserLinked: false);
+        Require(!stillConnected && unpaired.CloudOwnerId is null, "A quick note used a stale account after the browser was unlinked.");
+
+        reopened.ApplyBrowserState(JsonSerializer.SerializeToElement(new { context = new { ownerId, deviceId, syncEnabled = false } }));
+        var (offlineOnly, onlyLocal) = reopened.CreateQuickNote("동기화가 꺼진 메모", browserLinked: true);
+        Require(onlyLocal && offlineOnly.CloudOwnerId is null, "A quick note enabled cloud synchronization against the browser settings.");
+    }
+
     private static void CheckHandoffDirectories()
     {
         string testRoot = Path.Combine(AppPaths.DataDirectory, "handoff-path-checks");
@@ -302,6 +330,24 @@ public static class NativeDiagnostics
         crop.Preview.CopyPixels(new Int32Rect(10, 10, 1, 1), a, 4, 0);
         crop.Preview.CopyPixels(new Int32Rect(90, 10, 1, 1), b, 4, 0);
         Require(a[2] == 255 && a[0] == 0 && b[0] == 255 && b[2] == 0, "Cross-monitor pixels are offset or rescaled.");
+
+        foreach (var monitor in new[] { left, right })
+        foreach (var edge in Enum.GetValues<DockEdge>())
+        {
+            var work = monitor.WorkArea;
+            var placement = EdgePlacement.Restore(monitor, edge, work.Right - 1, work.Bottom - 1);
+            var handle = placement.Bounds();
+            var panel = placement.PanelBounds(320, 380);
+            Require(panel.Left >= work.Left && panel.Right <= work.Right && panel.Top >= work.Top && panel.Bottom <= work.Bottom,
+                $"The quick panel exceeds the monitor work area at the {edge} edge.");
+            Require(edge switch
+            {
+                DockEdge.Left => panel.Left > handle.Right,
+                DockEdge.Right => panel.Right < handle.Left,
+                DockEdge.Top => panel.Top > handle.Bottom,
+                _ => panel.Bottom < handle.Top,
+            }, $"The quick panel opens over the handle at the {edge} edge.");
+        }
     }
 
     private static BitmapSource Solid(int width, int height, byte red, byte green, byte blue)

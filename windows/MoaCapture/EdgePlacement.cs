@@ -67,6 +67,34 @@ internal readonly record struct EdgePlacement(CaptureMonitor Monitor, DockEdge E
         return new(x, y, width, height);
     }
 
+    public PhysicalRect PanelBounds(int widthDips, int heightDips)
+    {
+        var work = Monitor.WorkArea;
+        var button = Bounds();
+        int marginX = Math.Min(Pixels(4, Monitor.ScaleX), (work.Width - 1) / 2);
+        int marginY = Math.Min(Pixels(4, Monitor.ScaleY), (work.Height - 1) / 2);
+        int gapX = Pixels(3, Monitor.ScaleX);
+        int gapY = Pixels(3, Monitor.ScaleY);
+        int availableWidth = work.Width - 2 * marginX - (IsVertical(Edge) ? button.Width + gapX : 0);
+        int availableHeight = work.Height - 2 * marginY - (IsVertical(Edge) ? 0 : button.Height + gapY);
+        int width = Math.Min(Math.Max(1, availableWidth), Pixels(widthDips, Monitor.ScaleX));
+        int height = Math.Min(Math.Max(1, availableHeight), Pixels(heightDips, Monitor.ScaleY));
+        int x = Edge switch
+        {
+            DockEdge.Left => button.Right + gapX,
+            DockEdge.Right => button.Left - gapX - width,
+            _ => Along - width / 2
+        };
+        int y = Edge switch
+        {
+            DockEdge.Top => button.Bottom + gapY,
+            DockEdge.Bottom => button.Top - gapY - height,
+            _ => button.Top
+        };
+        return new(Math.Clamp(x, work.Left + marginX, work.Right - marginX - width),
+            Math.Clamp(y, work.Top + marginY, work.Bottom - marginY - height), width, height);
+    }
+
     public bool IsNearHandle(NativeMethods.POINT point)
     {
         var bounds = Bounds();

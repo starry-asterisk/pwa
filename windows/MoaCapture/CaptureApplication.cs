@@ -50,7 +50,7 @@ public sealed class CaptureApplication : Application
             Shutdown(code);
             return;
         }
-        edge = new EdgeWindow(CaptureSettings.Load(), mode => _ = StartCaptureAsync(mode), () => _ = ShowUpdatesAsync(), RequestExit);
+        edge = new EdgeWindow(CaptureSettings.Load(), mode => _ = StartCaptureAsync(mode), () => _ = ShowUpdatesAsync(), RequestExit, SaveQuickNoteAsync);
         MainWindow = edge;
         edge.Show();
         var menu = new Forms.ContextMenuStrip();
@@ -77,6 +77,19 @@ public sealed class CaptureApplication : Application
         SystemEvents.DisplaySettingsChanged += DisplaysChanged;
         DesktopUpdater.BeginCheck();
     }
+
+    internal static Task<string> SaveQuickNoteAsync(string body) => Task.Run(() =>
+    {
+        var store = new LocalNoteStore(LocalAgentPairing.DatabasePath);
+        var (_, browserConnected) = store.CreateQuickNote(body, LocalAgentPairing.IsLinked());
+        if (!browserConnected)
+            return "이 PC에 저장했어요. 모아에서 에이전트를 연결하면 볼 수 있어요.";
+
+        // The committed note is safe even if the bridge needs to be restarted later.
+        try { LocalAgentStartup.ResumeBridge(); }
+        catch (Exception error) { AppPaths.Log(error); }
+        return "메모를 저장했어요.";
+    });
 
     private async Task StartCaptureAsync(CaptureMode mode)
     {

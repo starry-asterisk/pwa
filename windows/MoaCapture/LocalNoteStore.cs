@@ -35,6 +35,7 @@ public sealed class LocalNoteConflictException(string message) : InvalidOperatio
 
 public sealed class LocalNoteStore
 {
+    internal const int QuickNoteCharacterLimit = 100_000;
     private const string ContextKey = "browser-context";
     private readonly string connectionString;
     internal static JsonSerializerOptions Json { get; } = new(JsonSerializerDefaults.Web);
@@ -234,14 +235,33 @@ public sealed class LocalNoteStore
         using var connection = Open();
         using var transaction = connection.BeginTransaction(deferred: false);
         var context = RequireContext(connection, transaction);
+        return CreateNote(connection, transaction, title, body, tags, context);
+    }
+
+    internal (LocalNote Note, bool BrowserConnected) CreateQuickNote(string body, bool browserLinked)
+    {
+        if (string.IsNullOrWhiteSpace(body))
+            throw new ArgumentException("메모 내용을 입력해 주세요.");
+        if (body.Length > QuickNoteCharacterLimit || body.Contains('\0'))
+            throw new ArgumentException("메모는 10만 자 이하의 텍스트만 저장할 수 있어요.");
+
+        using var connection = Open();
+        using var transaction = connection.BeginTransaction(deferred: false);
+        var context = browserLinked ? ReadContext(connection, transaction) : null;
+        return (CreateNote(connection, transaction, "", body, [], context), context is not null);
+    }
+
+    private static LocalNote CreateNote(SqliteConnection connection, SqliteTransaction transaction,
+        string title, string body, string[] tags, LocalNoteContext? context)
+    {
         var now = Timestamp();
         var note = Validate(new LocalNote
         {
             Id = Guid.NewGuid().ToString("D"), Title = title, Body = body, Tags = tags, Pinned = false,
             Attachments = [], CreatedAt = now, UpdatedAt = now, DeletedAt = null,
             Version = Guid.NewGuid().ToString("D"), BaseVersion = null, Dirty = true,
-            OriginDeviceId = context.DeviceId,
-            CloudOwnerId = context.SyncEnabled == false ? null : context.OwnerId,
+            OriginDeviceId = context?.DeviceId ?? Guid.NewGuid().ToString("D"),
+            CloudOwnerId = context?.SyncEnabled == false ? null : context?.OwnerId,
             AgentMutation = "create",
         });
         WriteNote(connection, transaction, note);

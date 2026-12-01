@@ -1,4 +1,5 @@
 using System;
+using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
@@ -14,7 +15,11 @@ namespace MoaCapture;
 public sealed class EdgeWindow : Window
 {
     private const double IdleOpacity = .58;
+    private const int PanelOpenDelayMs = 220;
+    private const int PanelCloseDelayMs = 260;
     private readonly CaptureSettings settings;
+    private readonly Action<CaptureMode> capture;
+    private readonly Func<string, Task<string>> saveQuickNote;
     private readonly Button button;
     private readonly Grid viewport = new() { ClipToBounds = true };
     private readonly TranslateTransform slide = new();
@@ -22,12 +27,17 @@ public sealed class EdgeWindow : Window
     // The extra hover area is sensed without making transparent pixels absorb clicks.
     private readonly DispatcherTimer hoverTimer = new(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(40) };
     private EdgePlacement placement;
+    private QuickCapturePanel? quickPanel;
     private NativeMethods.POINT pressPoint;
+    private long? hoveredSince, leftPanelSince;
+    private bool suppressPanelUntilLeave;
     private bool pressing, dragging, expanded;
 
-    public EdgeWindow(CaptureSettings settings, Action<CaptureMode> capture, Action checkUpdates, Action exit)
+    public EdgeWindow(CaptureSettings settings, Action<CaptureMode> capture, Action checkUpdates, Action exit, Func<string, Task<string>> saveQuickNote)
     {
         this.settings = settings;
+        this.capture = capture;
+        this.saveQuickNote = saveQuickNote;
         Title = Brand.Name;
         Icon = Brand.Image;
         WindowStyle = WindowStyle.None;
@@ -48,7 +58,7 @@ public sealed class EdgeWindow : Window
         button.RenderTransform = slide;
         viewport.Children.Add(button);
         Content = viewport;
-        AutomationProperties.SetName(button, "모아 캡처 메뉴");
+        AutomationProperties.SetName(button, "모아 캡처 빠른 패널");
 
         foreach (var mode in CaptureOptions.Modes)
             AddItem(mode.Label, () => capture(mode.Mode));
@@ -63,13 +73,13 @@ public sealed class EdgeWindow : Window
         menu.PlacementTarget = viewport;
         button.ContextMenu = menu;
         ContextMenuService.SetPlacementTarget(button, viewport);
-        button.ContextMenuOpening += (_, _) => SetExpanded(true);
-        menu.Closed += (_, _) => RefreshHover();
-        button.Click += (_, _) =>
+        button.ContextMenuOpening += (_, _) =>
         {
+            DismissPanel();
             SetExpanded(true);
-            menu.IsOpen = true;
         };
+        menu.Closed += (_, _) => RefreshHover();
+        button.Click += (_, _) => OpenPanel(focus: true);
 
         button.MouseEnter += (_, _) => SetExpanded(true);
         button.MouseLeave += (_, _) => RefreshHover();
@@ -109,7 +119,9 @@ public sealed class EdgeWindow : Window
             else
             {
                 hoverTimer.Stop();
+                HidePanel();
                 pressing = dragging = expanded = false;
+                suppressPanelUntilLeave = false;
                 menu.IsOpen = false;
                 PositionButton(animate: false);
             }
@@ -137,6 +149,7 @@ public sealed class EdgeWindow : Window
         if (!dragging)
         {
             dragging = true;
+            DismissPanel();
             PositionButton(animate: false);
         }
         Place(EdgePlacement.DragBounds(NativeMethods.ClosestMonitor(cursor.X, cursor.Y), cursor.X, cursor.Y));
@@ -178,8 +191,59 @@ public sealed class EdgeWindow : Window
     {
         if (!IsVisible || pressing || dragging || menu.IsOpen)
             return;
-        SetExpanded(button.IsMouseOver || (placement.Monitor is not null
-            && NativeMethods.GetCursorPos(out var cursor) && placement.IsNearHandle(cursor)));
+        if (placement.Monitor is null || !NativeMethods.GetCursorPos(out var cursor))
+            return;
+
+        bool overButton = button.IsMouseOver || placement.IsNearHandle(cursor);
+        long now = Environment.TickCount64;
+        if (quickPanel?.IsVisible == true)
+        {
+            if (overButton || quickPanel.ContainsPointer(cursor) || quickPanel.KeepOpen)
+            {
+                leftPanelSince = null;
+                return;
+            }
+
+            leftPanelSince ??= now;
+            if (now - leftPanelSince.Value < PanelCloseDelayMs)
+                return;
+            HidePanel();
+        }
+
+        SetExpanded(overButton);
+        if (!overButton)
+        {
+            hoveredSince = null;
+            suppressPanelUntilLeave = false;
+        }
+        else if (!suppressPanelUntilLeave)
+        {
+            hoveredSince ??= now;
+            if (now - hoveredSince.Value >= PanelOpenDelayMs)
+                OpenPanel(focus: false);
+        }
+    }
+
+    private void OpenPanel(bool focus)
+    {
+        if (!IsVisible || dragging || menu.IsOpen || placement.Monitor is null)
+            return;
+        leftPanelSince = null;
+        SetExpanded(true);
+        quickPanel ??= new QuickCapturePanel(capture, saveQuickNote, DismissPanel) { Owner = this };
+        quickPanel.OpenAt(placement, focus);
+    }
+
+    private void DismissPanel()
+    {
+        suppressPanelUntilLeave = true;
+        HidePanel();
+    }
+
+    private void HidePanel()
+    {
+        hoveredSince = leftPanelSince = null;
+        quickPanel?.Hide();
     }
 
     private void SetExpanded(bool value)
@@ -234,6 +298,8 @@ public sealed class EdgeWindow : Window
         };
         ContextMenuService.SetPlacement(button, menu.Placement);
         Place(placement.Bounds());
+        if (quickPanel?.IsVisible == true)
+            quickPanel.MoveTo(placement);
         PositionButton(animate: false);
     }
 
