@@ -5,66 +5,42 @@ using System.Windows.Automation;
 using System.Windows.Automation.Peers;
 using System.Windows.Controls;
 using System.Windows.Input;
-using System.Windows.Interop;
 using System.Windows.Media;
-using System.Windows.Media.Effects;
 using System.Windows.Shapes;
-using System.Windows.Threading;
 
 namespace MoaCapture;
 
-internal sealed class QuickCapturePanel : Window
+internal sealed class QuickCapturePanel : Border
 {
-    private const int PreferredWidth = 344;
+    internal const int PreferredWidth = 330;
     private static readonly Brush SoftAccent = new SolidColorBrush(Color.FromRgb(243, 240, 255));
     private static readonly Brush ErrorText = new SolidColorBrush(Color.FromRgb(155, 50, 43));
     private readonly Func<string, Task<string>> save;
     private readonly Action dismiss;
-    private readonly Border card;
+    private readonly Grid content = new() { Margin = new Thickness(12) };
     private readonly TextBox editor;
     private readonly TextBlock placeholder;
     private readonly TextBlock status;
     private readonly Button saveButton;
-    private EdgePlacement placement;
-    private PhysicalRect bounds;
     private bool saving;
 
     internal QuickCapturePanel(Action<CaptureMode> capture, Func<string, Task<string>> save, Action dismiss)
     {
         this.save = save;
         this.dismiss = dismiss;
-        Title = "모아 빠른 패널";
-        Icon = Brand.Image;
-        WindowStyle = WindowStyle.None;
-        ResizeMode = ResizeMode.NoResize;
-        AllowsTransparency = true;
-        Background = Brushes.Transparent;
-        Topmost = true;
-        ShowInTaskbar = false;
-        ShowActivated = false;
         UseLayoutRounding = true;
-        WindowStartupLocation = WindowStartupLocation.Manual;
+        AutomationProperties.SetName(this, "모아 빠른 패널");
 
-        var content = new StackPanel { Margin = new Thickness(12) };
-        card = new Border
-        {
-            Margin = new Thickness(7), Padding = new Thickness(0),
-            Background = Brushes.White, BorderBrush = Theme.Line, BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(14),
-            Effect = new DropShadowEffect { Color = Color.FromRgb(44, 49, 68), BlurRadius = 13, ShadowDepth = 2, Opacity = .18 },
-            Child = new ScrollViewer
-            {
-                VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
-                Focusable = false, Content = content
-            }
-        };
-        Content = card;
-        KeyboardNavigation.SetTabNavigation(content, KeyboardNavigationMode.Cycle);
+        Child = content;
+        content.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        content.RowDefinitions.Add(new RowDefinition());
+        var header = new StackPanel();
+        content.Children.Add(header);
 
         var composer = new Grid();
         composer.ColumnDefinitions.Add(new ColumnDefinition());
         composer.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        content.Children.Add(composer);
+        header.Children.Add(composer);
 
         var input = new Grid();
         composer.Children.Add(new Border
@@ -79,6 +55,7 @@ internal sealed class QuickCapturePanel : Window
         editor.Background = Brushes.Transparent;
         editor.Padding = new Thickness(11, 9, 7, 9);
         editor.MaxLength = LocalNoteStore.QuickNoteCharacterLimit;
+        editor.TabIndex = 0;
         AutomationProperties.SetName(editor, "새로운 메모 본문");
         input.Children.Add(editor);
         placeholder = Theme.Label("새로운 메모 작성…", 14);
@@ -90,13 +67,11 @@ internal sealed class QuickCapturePanel : Window
         var actions = new StackPanel();
         Grid.SetColumn(actions, 1);
         composer.Children.Add(actions);
-        var open = IconButton("모아 열기", new Image { Source = Brand.Image, Width = 26, Height = 26 });
-        open.Background = SoftAccent;
-        open.Margin = new Thickness(0, 0, 0, 8);
-        open.Click += (_, _) => RunAndDismiss(MoaPwaLauncher.Open);
-        actions.Children.Add(open);
+        ShortcutSlot = new Border { Width = 42, Height = 42, Margin = new Thickness(0, 0, 0, 8), IsHitTestVisible = false };
+        actions.Children.Add(ShortcutSlot);
 
         saveButton = IconButton("메모 저장 (Ctrl+Enter)", IconShape("M5,12 H19 M13,6 L19,12 L13,18", Brushes.White), primary: true);
+        saveButton.TabIndex = 2;
         saveButton.Click += async (_, _) => await SaveAsync();
         actions.Children.Add(saveButton);
 
@@ -105,16 +80,23 @@ internal sealed class QuickCapturePanel : Window
         status.Margin = new Thickness(1, 7, 1, 0);
         status.Visibility = Visibility.Collapsed;
         AutomationProperties.SetLiveSetting(status, AutomationLiveSetting.Polite);
-        content.Children.Add(status);
+        header.Children.Add(status);
+        header.Children.Add(Divider());
 
-        content.Children.Add(Divider());
+        var menu = new StackPanel();
         foreach (var option in CaptureOptions.Modes)
+            menu.Children.Add(MenuButton(option.Label, CaptureIcon(option.Mode), () => capture(option.Mode)));
+        menu.Children.Add(Divider());
+        menu.Children.Add(MenuButton("에이전트 연결", "M9,7 H7 A5,5 0 0 0 7,17 H9 M15,7 H17 A5,5 0 0 1 17,17 H15 M8,12 H16", LocalAgentLinkWindow.Open));
+        var scroll = new ScrollViewer
         {
-            if (option.Mode == CaptureMode.Recording)
-                content.Children.Add(Divider());
-            content.Children.Add(MenuButton(option.Label, CaptureIcon(option.Mode), () => capture(option.Mode)));
-        }
-        content.Children.Add(MenuButton("에이전트 연결", "M9,7 H7 A5,5 0 0 0 7,17 H9 M15,7 H17 A5,5 0 0 1 17,17 H15 M8,12 H16", LocalAgentLinkWindow.Open));
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            Focusable = false,
+            Content = menu,
+        };
+        Grid.SetRow(scroll, 1);
+        content.Children.Add(scroll);
 
         editor.TextChanged += (_, _) =>
         {
@@ -133,12 +115,6 @@ internal sealed class QuickCapturePanel : Window
             }
         });
         UpdateSaveButton();
-        SourceInitialized += (_, _) => ApplyNativeBounds();
-        DpiChanged += (_, _) => Dispatcher.BeginInvoke(DispatcherPriority.Render, new Action(() =>
-        {
-            if (IsVisible)
-                MoveTo(placement);
-        }));
         PreviewKeyDown += async (_, args) =>
         {
             if (args.Key == Key.Escape)
@@ -154,57 +130,17 @@ internal sealed class QuickCapturePanel : Window
         };
     }
 
-    internal bool KeepOpen => saving || (IsActive && IsKeyboardFocusWithin);
+    internal bool IsSaving => saving;
+    internal FrameworkElement ShortcutSlot { get; }
+    internal event EventHandler? DesiredSizeChanged;
 
-    internal void OpenAt(EdgePlacement edge, bool focus)
+    internal void FocusEditor() => editor.Focus();
+
+    internal double MeasureContentHeight(double width)
     {
-        MoveTo(edge);
-        if (!IsVisible)
-            Show();
-        if (focus)
-        {
-            Activate();
-            editor.Focus();
-        }
-    }
-
-    internal void MoveTo(EdgePlacement edge)
-    {
-        placement = edge;
-        var width = edge.PanelBounds(PreferredWidth, 1).Width;
-        Width = width / edge.Monitor.ScaleX;
-        card.Measure(new Size(Width, double.PositiveInfinity));
-        bounds = edge.PanelBounds(PreferredWidth, (int)Math.Ceiling(card.DesiredSize.Height));
-        Height = bounds.Height / edge.Monitor.ScaleY;
-        ApplyNativeBounds();
-    }
-
-    internal bool ContainsPointer(NativeMethods.POINT cursor)
-    {
-        if (!IsVisible)
-            return false;
-        if (Contains(bounds, cursor))
-            return true;
-        // The gap between the handle and the panel belongs to the same hover target.
-        var button = placement.Bounds();
-        var corridor = placement.Edge switch
-        {
-            DockEdge.Left => new PhysicalRect(button.Right, button.Top, bounds.Left - button.Right, button.Height),
-            DockEdge.Right => new PhysicalRect(bounds.Right, button.Top, button.Left - bounds.Right, button.Height),
-            DockEdge.Top => new PhysicalRect(button.Left, button.Bottom, button.Width, bounds.Top - button.Bottom),
-            _ => new PhysicalRect(button.Left, bounds.Bottom, button.Width, button.Top - bounds.Bottom)
-        };
-        return Contains(corridor, cursor);
-    }
-
-    private static bool Contains(PhysicalRect area, NativeMethods.POINT cursor) =>
-        cursor.X >= area.Left && cursor.X < area.Right && cursor.Y >= area.Top && cursor.Y < area.Bottom;
-
-    private void ApplyNativeBounds()
-    {
-        var handle = new WindowInteropHelper(this).Handle;
-        if (handle != IntPtr.Zero && !bounds.IsEmpty)
-            NativeMethods.Place(handle, bounds, show: false);
+        content.InvalidateMeasure();
+        content.Measure(new Size(Math.Max(0, width), double.PositiveInfinity));
+        return content.DesiredSize.Height;
     }
 
     private async Task SaveAsync()
@@ -237,8 +173,8 @@ internal sealed class QuickCapturePanel : Window
             saving = false;
             editor.IsReadOnly = false;
             UpdateSaveButton();
-            if (IsActive)
-                editor.Focus();
+            if (IsVisible && Window.GetWindow(this)?.IsActive == true)
+                FocusEditor();
         }
     }
 
@@ -257,8 +193,8 @@ internal sealed class QuickCapturePanel : Window
         status.Visibility = visibility;
         status.Foreground = error ? ErrorText : Theme.Muted;
         UIElementAutomationPeer.FromElement(status)?.RaiseAutomationEvent(AutomationEvents.LiveRegionChanged);
-        if (IsVisible)
-            MoveTo(placement);
+        InvalidateMeasure();
+        DesiredSizeChanged?.Invoke(this, EventArgs.Empty);
     }
 
     private void RunAndDismiss(Action action)

@@ -340,13 +340,18 @@ public static class NativeDiagnostics
             var panel = placement.PanelBounds(320, 380);
             Require(panel.Left >= work.Left && panel.Right <= work.Right && panel.Top >= work.Top && panel.Bottom <= work.Bottom,
                 $"The quick panel exceeds the monitor work area at the {edge} edge.");
-            Require(edge switch
+            Require(handle.Left >= panel.Left && handle.Right <= panel.Right && handle.Top >= panel.Top && handle.Bottom <= panel.Bottom,
+                $"The quick panel does not contain the original handle at the {edge} edge.");
+            int gap = edge switch
             {
-                DockEdge.Left => panel.Left > handle.Right,
-                DockEdge.Right => panel.Right < handle.Left,
-                DockEdge.Top => panel.Top > handle.Bottom,
-                _ => panel.Bottom < handle.Top,
-            }, $"The quick panel opens over the handle at the {edge} edge.");
+                DockEdge.Left => panel.Left - work.Left,
+                DockEdge.Right => work.Right - panel.Right,
+                DockEdge.Top => panel.Top - work.Top,
+                _ => work.Bottom - panel.Bottom,
+            };
+            double scale = edge is DockEdge.Left or DockEdge.Right ? monitor.ScaleX : monitor.ScaleY;
+            Require(gap == (int)Math.Round(EdgePlacement.SideGap * scale) && placement.IsNearHandle(placement.Anchor),
+                $"The expanded quick panel lost its gap or hover range at the {edge} edge.");
         }
     }
 

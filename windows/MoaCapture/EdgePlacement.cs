@@ -8,6 +8,7 @@ internal readonly record struct EdgePlacement(CaptureMonitor Monitor, DockEdge E
 {
     public const int ButtonSize = 48;
     public const int HandleThickness = 8;
+    internal const int SideGap = 4;
     private const int HoverPadding = 5;
     private const int LegacyWidth = 52;
     private const int LegacyHeight = 76;
@@ -49,7 +50,7 @@ internal readonly record struct EdgePlacement(CaptureMonitor Monitor, DockEdge E
 
     public PhysicalRect Bounds()
     {
-        var work = Monitor.WorkArea;
+        var work = InsetWorkArea();
         int width = Math.Min(work.Width, Pixels(ButtonSize, Monitor.ScaleX));
         int height = Math.Min(work.Height, Pixels(ButtonSize, Monitor.ScaleY));
         int x = Edge switch
@@ -69,36 +70,33 @@ internal readonly record struct EdgePlacement(CaptureMonitor Monitor, DockEdge E
 
     public PhysicalRect PanelBounds(int widthDips, int heightDips)
     {
-        var work = Monitor.WorkArea;
+        var work = InsetWorkArea();
         var button = Bounds();
-        int marginX = Math.Min(Pixels(4, Monitor.ScaleX), (work.Width - 1) / 2);
-        int marginY = Math.Min(Pixels(4, Monitor.ScaleY), (work.Height - 1) / 2);
-        int gapX = Pixels(3, Monitor.ScaleX);
-        int gapY = Pixels(3, Monitor.ScaleY);
-        int availableWidth = work.Width - 2 * marginX - (IsVertical(Edge) ? button.Width + gapX : 0);
-        int availableHeight = work.Height - 2 * marginY - (IsVertical(Edge) ? 0 : button.Height + gapY);
-        int width = Math.Min(Math.Max(1, availableWidth), Pixels(widthDips, Monitor.ScaleX));
-        int height = Math.Min(Math.Max(1, availableHeight), Pixels(heightDips, Monitor.ScaleY));
+        int width = Math.Clamp(Pixels(widthDips, Monitor.ScaleX), button.Width, work.Width);
+        int height = Math.Clamp(Pixels(heightDips, Monitor.ScaleY), button.Height, work.Height);
         int x = Edge switch
         {
-            DockEdge.Left => button.Right + gapX,
-            DockEdge.Right => button.Left - gapX - width,
-            _ => Along - width / 2
+            DockEdge.Left => work.Left,
+            DockEdge.Right => work.Right - width,
+            _ => CenteredOrigin(Along, work.Left, work.Width, width)
         };
         int y = Edge switch
         {
-            DockEdge.Top => button.Bottom + gapY,
-            DockEdge.Bottom => button.Top - gapY - height,
-            _ => button.Top
+            DockEdge.Top => work.Top,
+            DockEdge.Bottom => work.Bottom - height,
+            _ => Math.Clamp(button.Top, work.Top, work.Bottom - height)
         };
-        return new(Math.Clamp(x, work.Left + marginX, work.Right - marginX - width),
-            Math.Clamp(y, work.Top + marginY, work.Bottom - marginY - height), width, height);
+        return new(x, y, width, height);
     }
 
     public bool IsNearHandle(NativeMethods.POINT point)
     {
         var bounds = Bounds();
-        if (point.X < bounds.Left || point.X >= bounds.Right || point.Y < bounds.Top || point.Y >= bounds.Bottom)
+        var work = Monitor.WorkArea;
+        if (point.X < work.Left || point.X >= work.Right || point.Y < work.Top || point.Y >= work.Bottom)
+            return false;
+        bool vertical = IsVertical(Edge);
+        if (vertical ? point.Y < bounds.Top || point.Y >= bounds.Bottom : point.X < bounds.Left || point.X >= bounds.Right)
             return false;
 
         int depth = Edge switch
@@ -108,8 +106,22 @@ internal readonly record struct EdgePlacement(CaptureMonitor Monitor, DockEdge E
             DockEdge.Top => point.Y - bounds.Top,
             _ => bounds.Bottom - 1 - point.Y
         };
-        double scale = IsVertical(Edge) ? Monitor.ScaleX : Monitor.ScaleY;
+        double scale = vertical ? Monitor.ScaleX : Monitor.ScaleY;
         return depth < Pixels(HandleThickness + HoverPadding, scale);
+    }
+
+    private PhysicalRect InsetWorkArea()
+    {
+        var work = Monitor.WorkArea;
+        int x = Math.Min(Pixels(SideGap, Monitor.ScaleX), Math.Max(0, work.Width - Pixels(ButtonSize, Monitor.ScaleX)));
+        int y = Math.Min(Pixels(SideGap, Monitor.ScaleY), Math.Max(0, work.Height - Pixels(ButtonSize, Monitor.ScaleY)));
+        return Edge switch
+        {
+            DockEdge.Left => new(work.Left + x, work.Top, work.Width - x, work.Height),
+            DockEdge.Right => new(work.Left, work.Top, work.Width - x, work.Height),
+            DockEdge.Top => new(work.Left, work.Top + y, work.Width, work.Height - y),
+            _ => new(work.Left, work.Top, work.Width, work.Height - y),
+        };
     }
 
     public static PhysicalRect DragBounds(CaptureMonitor monitor, int x, int y)
