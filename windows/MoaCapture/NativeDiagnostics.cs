@@ -25,6 +25,7 @@ public static class NativeDiagnostics
             CheckSyntheticCoordinates();
             CheckHandoffDirectories();
             CheckLocalAgentStore();
+            CheckInstalledAgentExecutable();
             var panel = new StackPanel { Margin = new Thickness(36), Background = Brushes.White };
             panel.Children.Add(new TextBlock { Text = "MOA CAPTURE TEST 12345", FontSize = 34, FontWeight = FontWeights.Bold, Foreground = Brushes.Black });
             panel.Children.Add(new TextBlock { Text = "모아 화면 캡처 테스트", FontSize = 25, FontFamily = new FontFamily("Malgun Gothic"), Foreground = Brushes.Black, Margin = new Thickness(0, 24, 0, 0) });
@@ -173,6 +174,23 @@ public static class NativeDiagnostics
             session?.Cancel();
             fixture?.Close();
         }
+    }
+
+    private static void CheckInstalledAgentExecutable()
+    {
+        string root = Path.Combine(AppPaths.DataDirectory, $"agent-launch-check-{Guid.NewGuid():N}");
+        string current = Directory.CreateDirectory(Path.Combine(root, "current")).FullName;
+        string executable = Path.Combine(current, "MoaCapture.exe");
+        File.WriteAllBytes(executable, []);
+        File.WriteAllBytes(Path.Combine(root, "모아 캡처.exe"), []);
+        Require(LocalAgentStartup.ResolveInstalledExecutable(executable) is null,
+            "An unpacked app was incorrectly treated as installed.");
+
+        File.WriteAllBytes(Path.Combine(root, "Update.exe"), []);
+        Require(LocalAgentStartup.ResolveInstalledExecutable(executable) == executable,
+            "The agent must use the installed executable, regardless of the root launcher's display name.");
+        Require(LocalAgentStartup.ResolveInstalledExecutable(Path.Combine(root, "MoaCapture.exe")) is null,
+            "The agent accepted a nonexistent executable.");
     }
 
     private static void CheckLocalAgentStore()

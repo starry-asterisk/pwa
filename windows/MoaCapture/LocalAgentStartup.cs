@@ -23,7 +23,7 @@ internal static class LocalAgentStartup
     {
         try
         {
-            var launcher = InstalledLauncher();
+            var launcher = InstalledExecutable();
             if (launcher is null) return;
             using var key = Registry.CurrentUser.CreateSubKey(ProtocolRegistryPath);
             key.SetValue("", "URL:모아 에이전트 연결");
@@ -41,7 +41,7 @@ internal static class LocalAgentStartup
     {
         try
         {
-            if (InstalledLauncher() is { } launcher)
+            if (InstalledExecutable() is { } launcher)
             {
                 using var command = Registry.CurrentUser.OpenSubKey(ProtocolRegistryPath + @"\shell\open\command");
                 if (string.Equals(command?.GetValue("") as string, $"\"{launcher}\" \"%1\"", StringComparison.OrdinalIgnoreCase))
@@ -57,7 +57,7 @@ internal static class LocalAgentStartup
 
     internal static void AfterPairing()
     {
-        if (AppPaths.UsingExplicitDataDirectory || InstalledLauncher() is not { } launcher) return;
+        if (AppPaths.UsingExplicitDataDirectory || InstalledExecutable() is not { } launcher) return;
         try
         {
             using var key = Registry.CurrentUser.CreateSubKey(RunRegistryPath);
@@ -85,7 +85,7 @@ internal static class LocalAgentStartup
 
     internal static void StartBridge()
     {
-        string executable = InstalledLauncher() ?? Environment.ProcessPath ?? throw new InvalidOperationException();
+        string executable = InstalledExecutable() ?? Environment.ProcessPath ?? throw new InvalidOperationException();
         var start = new ProcessStartInfo(executable) { UseShellExecute = false, CreateNoWindow = true };
         start.ArgumentList.Add("--local-bridge");
         if (AppPaths.UsingExplicitDataDirectory)
@@ -139,16 +139,17 @@ internal static class LocalAgentStartup
 
     internal static string McpExecutable => Environment.ProcessPath ?? throw new InvalidOperationException();
 
-    private static string? InstalledLauncher()
+    private static string? InstalledExecutable() => ResolveInstalledExecutable(Environment.ProcessPath);
+
+    internal static string? ResolveInstalledExecutable(string? executable)
     {
-        var executable = Environment.ProcessPath;
+        if (string.IsNullOrEmpty(executable) || !File.Exists(executable)) return null;
         string? current = Path.GetDirectoryName(executable);
-        var root = current is null ? null : Directory.GetParent(current);
-        if (root is null || !string.Equals(Path.GetFileName(current), "current", StringComparison.OrdinalIgnoreCase)
-            || !File.Exists(Path.Combine(root.FullName, "Update.exe")))
+        if (current is null || !string.Equals(Path.GetFileName(current), "current", StringComparison.OrdinalIgnoreCase))
             return null;
-        // Setup creates this unversioned launcher after installing the current directory.
-        return Path.Combine(root.FullName, "MoaCapture.exe");
+        var root = Directory.GetParent(current);
+        // Velopack's root launcher is named after the display title; current is stable across updates.
+        return root is not null && File.Exists(Path.Combine(root.FullName, "Update.exe")) ? executable : null;
     }
 
     private static string? FindCodex()
