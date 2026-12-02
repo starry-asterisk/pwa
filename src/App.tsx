@@ -18,7 +18,7 @@ import { usePwaUpdate } from './lib/usePwaUpdate'
 import { disableDesktopAgentCloud, useDesktopAgent } from './lib/useDesktopAgent'
 import { refreshDesktopNotes } from './lib/desktop-notes'
 import type { CloudConfig, Note, NoteFilter, StoredAttachment, StoredImage } from './types'
-import NoteEditor, { type NoteEditorHandle } from './components/NoteEditor'
+import NoteEditor, { type NoteEditorHandle, type NoteEditorMode } from './components/NoteEditor'
 import SettingsDialog from './components/SettingsDialog'
 import ImageView from './components/ImageView'
 import LoginPushPrompt from './components/LoginPushPrompt'
@@ -76,8 +76,8 @@ export default function App() {
   const [filter, setFilter] = useState<NoteFilter>('all')
   const [search, setSearch] = useState('')
   const [tag, setTag] = useState<string | null>(null)
-  const [editorNote, setEditorNote] = useState<Note | null>(null)
-  const editorId = editorNote?.id ?? null
+  const [editor, setEditor] = useState<{ note: Note; initialMode: NoteEditorMode } | null>(null)
+  const editorId = editor?.note.id ?? null
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [sidebarOpen, setSidebarOpen] = useState(false)
   const [config, setConfig] = useState<CloudConfig>(defaultConfig)
@@ -149,7 +149,7 @@ export default function App() {
     canRefresh: () => !editingRef.current && !deletingRef.current && !activeSync.current })
   const closeEditor = useCallback(() => {
     editingRef.current = null
-    setEditorNote(null)
+    setEditor(null)
     setPurging(previous => previous?.editorId ? null : previous)
   }, [])
   const requestEditorClose = useCallback(() => {
@@ -292,7 +292,7 @@ export default function App() {
     count: ownerId ? await db.pendingPurges.where('ownerId').equals(ownerId).count() : 0,
   }), [ownerId])
   const pendingPurgeCount = purgeQueue && purgeQueue.ownerId === ownerId ? purgeQueue.count : 0
-  const selectedNote = editorNote && (editorNote.cloudOwnerId === null || editorNote.cloudOwnerId === user?.id) ? editorNote : null
+  const selectedEditor = editor && (editor.note.cloudOwnerId === null || editor.note.cloudOwnerId === user?.id) ? editor : null
   const visibleNotes = currentNotes.filter(note => {
     if (filter === 'trash' ? !note.deletedAt : Boolean(note.deletedAt)) return false
     if (filter === 'pinned' && !note.pinned) return false
@@ -365,9 +365,12 @@ export default function App() {
     activeSync.current = { promise: task, client: currentClient, ownerId }
     return task
   }, [notify])
-  const runEditorOperation = useCallback(async (load: (context: EditorOperation) => Promise<Note | null | undefined>, syncFirst = false) => {
+  const runEditorOperation = useCallback(async (
+    load: (context: EditorOperation) => Promise<Note | null | undefined>,
+    { initialMode = 'read', syncFirst = false }: { initialMode?: NoteEditorMode; syncFirst?: boolean } = {},
+  ) => {
     if (!authReadyRef.current) { notify('연결 상태를 확인하고 있어요. 잠시 뒤 다시 열어 주세요.'); return false }
-    if (editingRef.current) { notify('편집 중인 메모를 마친 뒤 열어 주세요.'); return false }
+    if (editingRef.current) { notify('열려 있는 메모를 닫은 뒤 다시 시도해 주세요.'); return false }
     if (deletingRef.current) { notify('메모가 삭제되면 다시 열어 주세요.'); return false }
     const token = Symbol('editor')
     editingRef.current = token
@@ -388,7 +391,7 @@ export default function App() {
       if (latest.cloudOwnerId !== null && latest.cloudOwnerId !== ownerId) {
         notify('현재 계정의 메모만 열 수 있어요.'); return false
       }
-      setEditorNote(latest)
+      setEditor({ note: latest, initialMode })
       setSidebarOpen(false)
       opened = true
       return true
@@ -453,7 +456,7 @@ export default function App() {
     }
   }
   async function newNote() {
-    await runEditorOperation(({ ownerId }) => createNote(ownerId))
+    await runEditorOperation(({ ownerId }) => createNote(ownerId), { initialMode: 'edit' })
   }
   useEffect(() => {
     const listener = (event: KeyboardEvent) => {
@@ -468,7 +471,7 @@ export default function App() {
   }, [editorId, settingsOpen, user, purging, selecting])
   const openPushedNote = useCallback(async (noteId: string | undefined) => {
     if (!noteId || !/^[0-9a-f-]{36}$/i.test(noteId)) return
-    if (editingRef.current) { notify('편집을 마친 뒤 새 메모를 열어 주세요.'); return }
+    if (editingRef.current) { notify('열려 있는 메모를 닫은 뒤 알림의 메모를 열어 주세요.'); return }
     // Reserve the editor while waiting for any focus-triggered sync, then
     // download the current account's data before taking the editor snapshot.
     await runEditorOperation(async ({ isCurrent }) => {
@@ -476,7 +479,7 @@ export default function App() {
       const note = await db.notes.get(noteId)
       if (!note) notify('계정에 로그인하고 동기화하면 새 메모를 볼 수 있어요.')
       return note
-    }, true)
+    }, { syncFirst: true })
   }, [runEditorOperation, notify])
   useEffect(() => {
     const listener = (event: MessageEvent) => { if (event.data?.type === 'OPEN_NOTE') void openPushedNote(event.data.noteId) }
@@ -529,7 +532,7 @@ export default function App() {
       else if (note.body.trim()) notify('캡처 이미지와 텍스트를 메모에 저장했어요.')
       else notify('캡처 이미지를 메모에 저장했어요. 읽어낸 텍스트는 없어요.')
       return note
-    }).finally(() => {
+    }, { initialMode: 'edit' }).finally(() => {
       processingCapture.current = false
       if (windowsCaptureId) setWindowsCaptureIds(ids => ids.filter(id => id !== windowsCaptureId))
       else if ((userRef.current?.id ?? null) !== initialOwner) setCaptureRetry(value => value + 1)
@@ -595,7 +598,7 @@ export default function App() {
         if (!isCurrent()) throw new Error('계정이 바뀌었습니다. 이미지를 다시 추가해 주세요.')
         return note
       })
-    })
+    }, { initialMode: 'edit' })
   }
   const pageTitle = tag ? `#${tag}` : navigation.find(item => item.id === filter)!.name
   const syncLabel = !online ? (pendingPurgeCount ? '오프라인 · 영구 삭제 동기화 대기' : '오프라인 · 기기에 저장')
@@ -693,7 +696,7 @@ export default function App() {
       </div>
       <button className="mobile-fab" aria-label="새 메모" onClick={() => void newNote()}><Plus size={26} /></button>
     </main>
-    {selectedNote && <NoteEditor key={selectedNote.id} ref={noteEditor} note={selectedNote} onClose={closeEditor} onPurge={note => requestPurge([note], true)} purgeDialogOpen={purging?.editorId === selectedNote.id} notify={notify} />}
+    {selectedEditor && <NoteEditor key={selectedEditor.note.id} ref={noteEditor} note={selectedEditor.note} initialMode={selectedEditor.initialMode} onClose={closeEditor} onPurge={note => requestPurge([note], true)} purgeDialogOpen={purging?.editorId === selectedEditor.note.id} notify={notify} />}
     {purging && <PurgeDialog count={purging.ids.length} cloud={purging.cloud} busy={deleting} error={purgeError} onCancel={() => setPurging(null)} onConfirm={() => void deleteNotes(purging.ids, purging)} />}
     {settingsOpen && <SettingsDialog config={config} client={client} user={user} authenticated={authenticated && online} onSignOut={logout} onSaveConfig={saveConfig} onClose={() => setSettingsOpen(false)} notify={notify} onSync={() => performSync(true)} onAdopt={adopt} onWindowsCapture={importWindowsCapture} desktopAgent={desktopAgent} syncing={syncing} />}
     {!editorId && !settingsOpen && !purging && !windowsCaptureIds.length && online && authenticated && client && pushLogin?.client === client && pushLogin.ownerId === user?.id &&

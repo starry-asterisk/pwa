@@ -71,6 +71,24 @@ async function click(selector: string) {
   await act(async () => { (container.querySelector(selector) as HTMLElement).click() })
 }
 
+const noteReader = () => container.querySelector('[role="dialog"][aria-label="메모 읽기"]')
+
+async function clickNoteButton(label: string) {
+  const buttons = Array.from(container.querySelectorAll<HTMLButtonElement>('.editor-dialog button'))
+  await act(async () => { buttons.find(button => button.textContent?.trim() === label)!.click() })
+}
+
+async function typeNoteBody(...values: string[]) {
+  await act(async () => {
+    const textarea = container.querySelector('[aria-label="메모 내용"]') as HTMLTextAreaElement
+    const setValue = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!
+    for (const value of values) {
+      setValue.call(textarea, value)
+      textarea.dispatchEvent(new Event('input', { bubbles: true }))
+    }
+  })
+}
+
 beforeEach(async () => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
   Object.defineProperty(navigator, 'onLine', { configurable: true, value: true })
@@ -186,11 +204,12 @@ describe('editor and synchronization races', () => {
     await click('.sync-status')
     await click('.note-card[aria-label^="동기화 중인 메모"]')
     await click('.note-card[aria-label^="다른 메모"]')
-    expect(container.querySelector('[aria-label="메모 편집"]')).toBeNull()
+    expect(container.querySelector('.editor-dialog')).toBeNull()
     await act(async () => { download.resolve() })
-    await until(() => Boolean(container.querySelector('[aria-label="메모 내용"]')))
-    expect((container.querySelector('[aria-label="메모 내용"]') as HTMLTextAreaElement).value).toBe('새 원격 본문')
-    expect((container.querySelector('[aria-label="메모 제목"]') as HTMLInputElement).value).toBe(note.title)
+    await until(() => Boolean(noteReader()))
+    expect(noteReader()?.textContent).toContain('새 원격 본문')
+    expect(noteReader()?.textContent).toContain(note.title)
+    expect(noteReader()?.querySelector('[aria-label="메모 내용"]')).toBeNull()
   })
 
   it('opens a pushed note after the focus-triggered download has finished', async () => {
@@ -207,10 +226,55 @@ describe('editor and synchronization races', () => {
     await act(async () => {
       mocks.state.serviceWorkerListener?.(new MessageEvent('message', { data: { type: 'OPEN_NOTE', noteId: note.id } }))
     })
-    expect(container.querySelector('[aria-label="메모 편집"]')).toBeNull()
+    expect(container.querySelector('.editor-dialog')).toBeNull()
     await act(async () => { download.resolve() })
-    await until(() => Boolean(container.querySelector('[aria-label="메모 내용"]')))
-    expect((container.querySelector('[aria-label="메모 내용"]') as HTMLTextAreaElement).value).toBe(note.body)
+    await until(() => Boolean(noteReader()))
+    expect(noteReader()?.textContent).toContain(note.body)
+  })
+
+  it('opens an existing account note from its direct link in reading mode', async () => {
+    const note = await createNote(mocks.state.owner.id, { title: '링크로 여는 메모', body: '링크에서 확인할 본문' })
+    history.replaceState(null, '', `${location.pathname}?note=${note.id}`)
+    await mount()
+    await until(() => Boolean(noteReader()))
+    expect(noteReader()?.textContent).toContain(note.body)
+    expect(noteReader()?.querySelector('[aria-label="메모 내용"]')).toBeNull()
+  })
+
+  it('autosaves the draft locally and only syncs the newest body after closing the note', async () => {
+    const note = await createNote(mocks.state.owner.id, { title: '자동 저장을 확인할 메모', body: '이전 본문' })
+    await db.notes.update(note.id, { dirty: false, baseVersion: note.version })
+    const sentBodies: string[] = []
+    mocks.sync.mockImplementation(async () => {
+      const latest = await db.notes.get(note.id)
+      if (latest?.dirty) {
+        sentBodies.push(latest.body)
+        await db.notes.update(note.id, { dirty: false, baseVersion: latest.version })
+      }
+      return report
+    })
+    await mount()
+    await until(() => Boolean(container.querySelector('.note-card')))
+    await click('.note-card')
+    await until(() => Boolean(noteReader()))
+    mocks.sync.mockClear()
+    await clickNoteButton('편집')
+    await typeNoteBody('첫 입력', '두 번째 입력', '자동 저장된 초안')
+    await until(() => container.querySelector('.saved-state')?.textContent === '이 기기에 저장됨')
+    expect(await db.notes.get(note.id)).toMatchObject({ body: '자동 저장된 초안', dirty: true })
+    await act(async () => { window.dispatchEvent(new Event('focus')) })
+
+    await click('[aria-label="미리보기"]')
+    expect(noteReader()?.textContent).toContain('자동 저장된 초안')
+    await act(async () => { window.dispatchEvent(new Event('focus')) })
+    expect(mocks.sync).not.toHaveBeenCalled()
+
+    await clickNoteButton('편집')
+    await typeNoteBody('닫기 직전의 마지막 입력')
+    await clickNoteButton('완료')
+    await until(() => sentBodies.length > 0)
+    expect(sentBodies).toEqual(['닫기 직전의 마지막 입력'])
+    expect((await db.notes.get(note.id))?.body).toBe('닫기 직전의 마지막 입력')
   })
 
   it('flushes a pending draft and closes the old account editor on sign-out', async () => {
@@ -218,14 +282,12 @@ describe('editor and synchronization races', () => {
     await mount()
     await until(() => Boolean(container.querySelector('.note-card')))
     await click('.note-card')
+    await until(() => Boolean(noteReader()))
+    await clickNoteButton('편집')
     await until(() => Boolean(container.querySelector('[aria-label="메모 내용"]')))
-    await act(async () => {
-      const textarea = container.querySelector('[aria-label="메모 내용"]') as HTMLTextAreaElement
-      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(textarea, '로그아웃 직전의 마지막 입력')
-      textarea.dispatchEvent(new Event('input', { bubbles: true }))
-    })
+    await typeNoteBody('로그아웃 직전의 마지막 입력')
     await act(async () => { mocks.state.authListener?.('SIGNED_OUT', null) })
-    expect(container.querySelector('[aria-label="메모 편집"]')).toBeNull()
+    expect(container.querySelector('.editor-dialog')).toBeNull()
     expect(container.querySelector('.note-card')).toBeNull()
     await act(async () => { await new Promise(done => setTimeout(done, 30)) })
     expect(await db.notes.get(note.id)).toMatchObject({ body: '로그아웃 직전의 마지막 입력', cloudOwnerId: mocks.state.owner.id })
@@ -251,16 +313,16 @@ describe('editor and synchronization races', () => {
     await act(async () => { root.render(createElement(App)) })
     await until(() => Boolean(container.querySelector('.note-card')))
     await click('.note-card')
-    await until(() => Boolean(container.querySelector('[aria-label="메모 내용"]')))
-    expect((container.querySelector('[aria-label="메모 내용"]') as HTMLTextAreaElement).value).toBe('내려받은 기록')
-    await click('.editor-toolbar .button.primary')
-    await until(() => !container.querySelector('[aria-label="메모 편집"]'))
+    await until(() => Boolean(noteReader()))
+    expect(noteReader()?.textContent).toContain('내려받은 기록')
+    await clickNoteButton('완료')
+    await until(() => !container.querySelector('.editor-dialog'))
     await click('.heading-new')
     await until(() => Boolean(container.querySelector('[aria-label="메모 제목"]')))
     expect((await db.notes.toArray()).filter(note => note.cloudOwnerId === mocks.state.owner.id)).toHaveLength(2)
     expect(mocks.sync).not.toHaveBeenCalled()
-    await click('.editor-toolbar .button.primary')
-    await until(() => !container.querySelector('[aria-label="메모 편집"]'))
+    await clickNoteButton('완료')
+    await until(() => !container.querySelector('.editor-dialog'))
     await click('[aria-label="설정 열기"]')
     await act(async () => { [...container.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find(button => button.textContent === '동기화')!.click() })
     const syncButton = [...container.querySelectorAll<HTMLButtonElement>('.settings-panel button')].find(button => button.textContent === '지금 동기화')!

@@ -15,7 +15,7 @@ async function startNote(page: Page, title: string, body: string, tags = '') {
 }
 
 async function finishNote(page: Page) {
-  const editor = page.getByRole('dialog', { name: '메모 편집', exact: true })
+  const editor = page.getByRole('dialog', { name: /^메모 (읽기|편집)$/ })
   await editor.getByRole('button', { name: '완료', exact: true }).click()
   await expect(editor).toHaveCount(0)
 }
@@ -99,6 +99,8 @@ test('saves title, body and tags across reload, searches, pins, and restores a t
   await expect(card).toBeVisible()
   await page.reload()
   await card.click()
+  const reader = page.getByRole('dialog', { name: '메모 읽기', exact: true })
+  await reader.getByRole('button', { name: '편집', exact: true }).click()
   const editor = page.getByRole('dialog', { name: '메모 편집', exact: true })
   await expect(editor.getByRole('textbox', { name: '메모 제목', exact: true })).toHaveValue(title)
   await expect(editor.getByRole('textbox', { name: '메모 내용', exact: true })).toHaveValue('검색으로 찾을 유일한 본문입니다.')
@@ -116,15 +118,114 @@ test('saves title, body and tags across reload, searches, pins, and restores a t
   await page.getByRole('navigation', { name: '메모 분류' }).getByRole('button', { name: /고정한 메모/ }).click()
   await expect(card).toBeVisible()
   await card.click()
-  await editor.getByRole('button', { name: '휴지통으로 이동', exact: true }).click()
-  await expect(editor).toHaveCount(0)
+  await reader.getByRole('button', { name: '휴지통으로 이동', exact: true }).click()
+  await expect(reader).toHaveCount(0)
   await expect(card).toHaveCount(0)
   await page.getByRole('navigation', { name: '메모 분류' }).getByRole('button', { name: /휴지통/ }).click()
   await card.click()
-  await editor.getByRole('button', { name: '메모 복원', exact: true }).click()
+  await reader.getByRole('button', { name: '메모 복원', exact: true }).click()
   await page.getByRole('navigation', { name: '메모 분류' }).getByRole('button', { name: /모든 메모/ }).click()
   await expect(card).toBeVisible()
   expect((await snapshot(page)).notes).toHaveLength(1)
+})
+
+test('opens an existing mobile note from its card or notification without focusing a keyboard input', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.locator('.mobile-fab').click()
+  const editor = page.getByRole('dialog', { name: '메모 편집', exact: true })
+  const titleInput = editor.getByRole('textbox', { name: '메모 제목', exact: true })
+  const title = '읽기 모드를 확인할 메모'
+  await expect(titleInput).toBeFocused()
+  await titleInput.fill(title)
+  await editor.getByRole('textbox', { name: '메모 내용', exact: true }).fill('## 읽을 내용\n\n**굵은 문장**을 확인합니다.')
+  await finishNote(page)
+
+  const reader = page.getByRole('dialog', { name: '메모 읽기', exact: true })
+  async function expectReadingMode() {
+    await expect(reader.getByRole('heading', { name: title, exact: true })).toBeVisible()
+    await expect(reader.getByRole('heading', { name: '읽을 내용', exact: true })).toBeVisible()
+    await expect(reader.getByRole('textbox')).toHaveCount(0)
+    await expect(reader.getByRole('button', { name: '메모 화면 최대화', exact: true })).toBeHidden()
+    await expect(page.locator('input:focus, textarea:focus, [contenteditable="true"]:focus')).toHaveCount(0)
+  }
+  await page.getByRole('button', { name: `${title} 메모 열기`, exact: true }).click()
+  await expectReadingMode()
+  await reader.getByRole('button', { name: '편집', exact: true }).click()
+  await expect(titleInput).toHaveValue(title)
+  await finishNote(page)
+
+  const [note] = (await snapshot(page)).notes
+  await page.evaluate(noteId => {
+    navigator.serviceWorker.dispatchEvent(new MessageEvent('message', { data: { type: 'OPEN_NOTE', noteId } }))
+  }, note.id)
+  await expectReadingMode()
+})
+
+test('maximizes and restores a desktop note without changing its mode or draft', async ({ page }) => {
+  const title = '화면 크기를 바꿀 메모'
+  const draft = '확대와 복원 중 유지할 내용'
+  const editor = await startNote(page, title, draft)
+  const body = editor.getByRole('textbox', { name: '메모 내용', exact: true })
+  const viewport = page.viewportSize()!
+  const fullBounds = { x: 0, y: 0, ...viewport }
+  const originalBounds = (await editor.boundingBox())!
+  expect(originalBounds.width).toBeLessThan(viewport.width)
+  expect(originalBounds.height).toBeLessThan(viewport.height)
+
+  await editor.getByRole('button', { name: '메모 화면 최대화', exact: true }).click()
+  await expect.poll(() => editor.boundingBox()).toEqual(fullBounds)
+  await expect(body).toHaveValue(draft)
+  await editor.getByRole('button', { name: '메모 화면 원래 크기로', exact: true }).click()
+  await expect.poll(() => editor.boundingBox()).toEqual(originalBounds)
+  await expect(body).toHaveValue(draft)
+  await finishNote(page)
+
+  await page.getByRole('button', { name: `${title} 메모 열기`, exact: true }).click()
+  const reader = page.getByRole('dialog', { name: '메모 읽기', exact: true })
+  await reader.getByRole('button', { name: '메모 화면 최대화', exact: true }).click()
+  await expect.poll(() => reader.boundingBox()).toEqual(fullBounds)
+  await expect(reader.getByText(draft, { exact: true })).toBeVisible()
+  await reader.getByRole('button', { name: '메모 화면 원래 크기로', exact: true }).click()
+  await expect.poll(() => reader.boundingBox()).toEqual(originalBounds)
+})
+
+test('filters slash commands, accepts keyboard and pointer selection, and preserves normal slashes', async ({ page }) => {
+  const title = 'Markdown 명령 테스트'
+  const editor = await startNote(page, title, '')
+  const body = editor.getByRole('textbox', { name: '메모 내용', exact: true })
+  const commands = editor.getByRole('listbox', { name: 'Markdown 명령', exact: true })
+  await body.focus()
+  await page.keyboard.insertText('/')
+  await expect(commands).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(commands).toHaveCount(0)
+  await expect(body).toHaveValue('/')
+  await expect(body).toBeFocused()
+
+  await body.fill('')
+  await page.keyboard.insertText('/heading')
+  await expect(commands.getByRole('option', { name: '제목 2', exact: true })).toBeVisible()
+  await expect(commands.getByRole('option', { name: '할 일', exact: true })).toHaveCount(0)
+  await page.keyboard.press('ArrowDown')
+  await page.keyboard.press('Enter')
+  await expect(body).toHaveValue('## ')
+  await page.keyboard.insertText('회의 agenda')
+  await page.keyboard.press('Enter')
+  await page.keyboard.insertText('/todo')
+  await commands.getByRole('option', { name: '할 일', exact: true }).click()
+  await expect(body).toBeFocused()
+  await page.keyboard.insertText('자료 확인')
+  await page.keyboard.press('Enter')
+  await page.keyboard.insertText('주소 https://example.com/notes')
+  await expect(commands).toHaveCount(0)
+  await expect(body).toHaveValue('## 회의 agenda\n- [ ] 자료 확인\n주소 https://example.com/notes')
+  await finishNote(page)
+
+  await page.getByRole('button', { name: `${title} 메모 열기`, exact: true }).click()
+  const reader = page.getByRole('dialog', { name: '메모 읽기', exact: true })
+  await expect(reader.getByRole('heading', { name: '회의 agenda', exact: true, level: 2 })).toBeVisible()
+  await expect(reader.getByRole('checkbox')).toBeVisible()
+  await expect(reader.getByRole('link', { name: 'https://example.com/notes', exact: true })).toHaveAttribute('href', 'https://example.com/notes')
 })
 
 test('stores a PNG as WebP and downloads a lossless PNG with text and alpha pixels intact', async ({ page }) => {
@@ -158,12 +259,14 @@ test('mobile Back closes the note, saves its last edit, and restores the filtere
   const card = page.getByRole('button', { name: `${title} 메모 열기`, exact: true })
   const listUrl = page.url()
   await card.click()
+  const reader = page.getByRole('dialog', { name: '메모 읽기', exact: true })
   const editor = page.getByRole('dialog', { name: '메모 편집', exact: true })
-  await editor.getByRole('button', { name: '메모 공유', exact: true }).click()
+  await reader.getByRole('button', { name: '메모 공유', exact: true }).click()
   const shareDialog = page.getByRole('dialog', { name: '다른 앱으로 보내기', exact: true })
   await expect(shareDialog).toBeVisible()
   await page.goBack({ waitUntil: 'commit' })
   await expect(shareDialog).toHaveCount(0)
+  await reader.getByRole('button', { name: '편집', exact: true }).click()
   await editor.getByRole('textbox', { name: '메모 내용', exact: true }).fill('뒤로가기 직전의 마지막 수정')
 
   await page.goBack({ waitUntil: 'commit' })
@@ -171,7 +274,7 @@ test('mobile Back closes the note, saves its last edit, and restores the filtere
   expect(page.url()).toBe(listUrl)
   await expect(search).toHaveValue(title)
   await card.click()
-  await expect(editor.getByRole('textbox', { name: '메모 내용', exact: true })).toHaveValue('뒤로가기 직전의 마지막 수정')
+  await expect(reader.getByText('뒤로가기 직전의 마지막 수정', { exact: true })).toBeVisible()
   await finishNote(page)
 })
 
@@ -188,6 +291,7 @@ test('imports a ZIP backup as new notes while preserving subsequent edits to exi
   await download.saveAs(backup)
   await settings.getByRole('button', { name: '설정 닫기', exact: true }).click()
   await page.getByRole('button', { name: '백업 당시 제목 메모 열기', exact: true }).click()
+  await page.getByRole('dialog', { name: '메모 읽기', exact: true }).getByRole('button', { name: '편집', exact: true }).click()
   await page.getByRole('textbox', { name: '메모 제목', exact: true }).fill('백업 후에 수정한 제목')
   await page.getByRole('textbox', { name: '메모 내용', exact: true }).fill('덮어쓰면 안 되는 최신 내용')
   await finishNote(page)
@@ -226,8 +330,9 @@ test('reloads offline and creates a persisted note with a WebP image using cache
 test('renders Markdown without running embedded scripts or JavaScript links', async ({ page }) => {
   const editor = await startNote(page, '안전한 Markdown', '# 안전한 미리보기\n\n<script>window.__moaXss = true</script>\n<img src=x onerror="window.__moaXss=true">\n\n[위험한 링크](javascript:window.__moaXss=true)')
   await editor.getByRole('button', { name: '미리보기', exact: true }).click()
-  await expect(editor.getByRole('heading', { name: '안전한 미리보기', exact: true })).toBeVisible()
-  await expect(editor.locator('.markdown script, .markdown img, .markdown a[href^="javascript:"]')).toHaveCount(0)
+  const reader = page.getByRole('dialog', { name: '메모 읽기', exact: true })
+  await expect(reader.getByRole('heading', { name: '안전한 미리보기', exact: true })).toBeVisible()
+  await expect(reader.locator('.markdown script, .markdown img, .markdown a[href^="javascript:"]')).toHaveCount(0)
   expect(await page.evaluate(() => Reflect.get(window, '__moaXss'))).toBeUndefined()
 })
 
@@ -287,13 +392,13 @@ test('moves and permanently deletes a selected batch only after confirmation', a
   await expect(note('두 번째 삭제 메모', '메모 열기')).toBeVisible()
 
   await note('첫 번째 삭제 메모', '메모 열기').click()
-  const editor = page.getByRole('dialog', { name: '메모 편집', exact: true })
-  await editor.getByRole('button', { name: '영구 삭제', exact: true }).click()
+  const reader = page.getByRole('dialog', { name: '메모 읽기', exact: true })
+  await reader.getByRole('button', { name: '영구 삭제', exact: true }).click()
   const individualConfirmation = page.getByRole('dialog', { name: '메모 1개를 영구 삭제할까요?', exact: true })
   await expect(individualConfirmation.getByRole('button', { name: '취소' })).toBeFocused()
   await page.keyboard.press('Escape')
   await expect(individualConfirmation).toHaveCount(0)
-  await expect(editor).toBeVisible()
+  await expect(reader).toBeVisible()
   await finishNote(page)
 
   await page.getByRole('button', { name: '선택', exact: true }).click()
@@ -325,7 +430,7 @@ test('touch long press selects a note without opening it and moving cancels sele
 
   const card = page.getByRole('button', { name: `${title} 메모 열기`, exact: true })
   const selectedCard = page.getByRole('button', { name: `${title} 선택`, exact: true })
-  const editor = page.getByRole('dialog', { name: '메모 편집', exact: true })
+  const editor = page.getByRole('dialog', { name: /^메모 (읽기|편집)$/ })
   async function beginTouch() {
     await card.scrollIntoViewIfNeeded()
     const box = (await card.boundingBox())!

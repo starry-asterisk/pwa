@@ -1,0 +1,58 @@
+.markdown-composer {
+  position: relative;
+}
+
+.markdown-caret-mirror {
+  position: absolute;
+  top: 0;
+  left: 0;
+  height: 0;
+  overflow: hidden;
+  visibility: hidden;
+  pointer-events: none;
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+}
+
+.markdown-command-menu {
+  position: absolute;
+  z-index: 2;
+  left: 0;
+  width: min(240px, 100%);
+  max-height: 256px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: #d6d4e3 transparent;
+  padding: 4px;
+  border: 1px solid #ded9ed;
+  border-radius: 10px;
+  background: #fff;
+  color: #46536d;
+  box-shadow: 0 10px 25px #25204a24;
+}
+
+.markdown-command-option {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 36px;
+  padding: 5px 9px;
+  border-radius: 6px;
+  cursor: pointer;
+  font-size: 14px;
+}
+
+.markdown-command-option > svg {
+  flex-shrink: 0;
+  color: #8268ad;
+}
+
+.markdown-command-option[aria-selected='true'] {
+  background: #f0ebfa;
+  color: #684887;
+}
+
+@media (pointer: coarse) {
+  .markdown-command-option { min-height: 44px; }
+}

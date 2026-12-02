@@ -1,24 +1,28 @@
-import { useEffect, useImperativeHandle, useRef, useState, type Ref } from 'react'
+import { useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type Ref } from 'react'
 import { useLiveQuery } from 'dexie-react-hooks'
-import { Check, ChevronDown, Download, Eye, ImagePlus, LoaderCircle, Pin, RotateCcw, Share2, Trash2, X } from 'lucide-react'
+import { Check, ChevronDown, Download, Eye, ImagePlus, LoaderCircle, Maximize2, Minimize2, Pencil, Pin, RotateCcw, Share2, Trash2, X } from 'lucide-react'
 import { attachFiles, db, formatBytes, removeAttachment, updateNote } from '../lib/db'
 import { downloadBlob, downloadImageAsPng, optimizeImage } from '../lib/media'
 import { DraftSaveQueue } from '../lib/editor-save'
 import type { Attachment, Note } from '../types'
 import ImageView, { VideoView } from './ImageView'
 import Markdown from './Markdown'
+import { MarkdownComposer } from './MarkdownComposer'
 import ShareDialog from './ShareDialog'
+import './NoteEditor.css'
 
+export type NoteEditorMode = 'read' | 'edit'
 export type NoteEditorHandle = { requestClose: () => void | Promise<void>; flushDraft: () => Promise<void> }
 interface Props {
   note: Note
+  initialMode?: NoteEditorMode
   onClose: () => void
   onPurge: (note: Note) => void
   purgeDialogOpen: boolean
   notify: (message: string) => void
   ref?: Ref<NoteEditorHandle>
 }
-export default function NoteEditor({ note, onClose, onPurge, purgeDialogOpen, notify, ref }: Props) {
+export default function NoteEditor({ note, initialMode = 'read', onClose, onPurge, purgeDialogOpen, notify, ref }: Props) {
   // App supplies the initial snapshot after waiting for active synchronization.
   // Only metadata follows IndexedDB changes; the user's draft remains local here.
   const liveNote = useLiveQuery(async () => (await db.notes.get(note.id)) ?? null, [note.id], note)
@@ -27,7 +31,9 @@ export default function NoteEditor({ note, onClose, onPurge, purgeDialogOpen, no
   const [title, setTitle] = useState(note.title)
   const [body, setBody] = useState(note.body)
   const [tagText, setTagText] = useState(note.tags.join(', '))
-  const [preview, setPreview] = useState(false)
+  const [mode, setMode] = useState(initialMode)
+  const [expanded, setExpanded] = useState(false)
+  const isEditing = mode === 'edit' && !currentNote.deletedAt
   const [saved, setSaved] = useState(true)
   const [processing, setProcessing] = useState(false)
   const [closing, setClosing] = useState(false)
@@ -50,17 +56,27 @@ export default function NoteEditor({ note, onClose, onPurge, purgeDialogOpen, no
   if (!saves.current) saves.current = new DraftSaveQueue(draft.current,
     content => updateNote(note.id, content),
     () => { if (mounted.current) setSaved(!saves.current!.unsettled) })
+  useLayoutEffect(() => {
+    const previous = document.activeElement
+    return () => {
+      if (previous instanceof HTMLElement && previous.isConnected) previous.focus({ preventScroll: true })
+    }
+  }, [])
+  useLayoutEffect(() => {
+    if (!isEditing) {
+      dialogRef.current?.focus({ preventScroll: true })
+      return
+    }
+    const input = !draft.current.title && !draft.current.body ? titleRef.current : bodyRef.current
+    input?.focus()
+  }, [isEditing])
   useEffect(() => {
     mounted.current = true
-    const previous = document.activeElement as HTMLElement | null
-    if (!note.title && !note.body) titleRef.current?.focus()
-    else bodyRef.current?.focus()
     return () => {
       mounted.current = false
       clearTimeout(timeout.current)
       // Account changes or navigation can unmount before the debounce fires.
       if (!removed.current) void flush().catch(() => {})
-      previous?.focus()
     }
   }, [])
   useEffect(() => {
@@ -114,13 +130,15 @@ export default function NoteEditor({ note, onClose, onPurge, purgeDialogOpen, no
   } }))
   useEffect(() => {
     const keydown = (event: KeyboardEvent) => {
-      if (shareTarget || purgeDialogOpen) return
+      if (shareTarget || purgeDialogOpen || event.defaultPrevented || event.isComposing) return
       if (event.key === 'Tab') {
         const scope = lightbox ? dialogRef.current?.querySelector('.lightbox') : dialogRef.current
-        const items = Array.from(scope?.querySelectorAll<HTMLElement>('button:not([disabled]), input:not([disabled]):not([hidden]), textarea:not([disabled]), summary, a[href], video[controls]') || []).filter(item => item.getClientRects().length > 0)
+        const items = Array.from(scope?.querySelectorAll<HTMLElement>('button:not([disabled]):not([tabindex="-1"]), input:not([disabled]):not([hidden]), textarea:not([disabled]), summary, a[href], video[controls]') || []).filter(item => item.getClientRects().length > 0)
         const first = items[0], last = items[items.length - 1]
-        if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last?.focus() }
-        else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus() }
+        const active = document.activeElement
+        const outsideControls = !scope?.contains(active) || active === scope
+        if (event.shiftKey && (active === first || outsideControls)) { event.preventDefault(); last?.focus() }
+        else if (!event.shiftKey && (active === last || outsideControls)) { event.preventDefault(); first?.focus() }
       }
       if (event.key === 'Escape') { if (lightbox) setLightbox(null); else void close() }
       if ((event.ctrlKey || event.metaKey) && event.key === 's') { event.preventDefault(); void flush().catch(() => {}) }
@@ -129,7 +147,7 @@ export default function NoteEditor({ note, onClose, onPurge, purgeDialogOpen, no
     return () => document.removeEventListener('keydown', keydown)
   })
   async function addFiles(files: File[]) {
-    if (processingRef.current || closingRef.current || currentNote.deletedAt || !files.length) return
+    if (!isEditing || processingRef.current || closingRef.current || currentNote.deletedAt || !files.length) return
     if (files.length > 10) { notify('이미지는 한 번에 10장까지 추가할 수 있어요.'); return }
     if (currentNote.attachments.length + files.length > 100) { notify('메모 한 개에는 첨부 파일을 100개까지 담을 수 있어요.'); return }
     processingRef.current = true
@@ -165,19 +183,37 @@ export default function NoteEditor({ note, onClose, onPurge, purgeDialogOpen, no
     } catch (error) { notify(error instanceof Error ? error.message : '메모를 이동하지 못했습니다.') }
     finally { closingRef.current = false; if (mounted.current) setClosing(false) }
   }
-  return <div className="modal-backdrop editor-backdrop" onMouseDown={event => { if (event.target === event.currentTarget) void close() }}>
-    <section ref={dialogRef} className="editor-dialog" role="dialog" aria-modal="true" aria-label="메모 편집" onDrop={event => { event.preventDefault(); setDragging(false); void addFiles(Array.from(event.dataTransfer.files)) }} onDragOver={event => { event.preventDefault(); setDragging(true) }} onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget as Node)) setDragging(false) }} onPaste={event => {
-      const files = Array.from(event.clipboardData.files)
-      if (files.length) { event.preventDefault(); void addFiles(files) }
-    }}>
+  const expandLabel = expanded ? '메모 화면 원래 크기로' : '메모 화면 최대화'
+  return <div className={`modal-backdrop editor-backdrop${expanded ? ' editor-expanded' : ''}`} onMouseDown={event => { if (event.target === event.currentTarget) void close() }}>
+    <section
+      ref={dialogRef}
+      className="editor-dialog"
+      role="dialog"
+      aria-modal="true"
+      aria-label={isEditing ? '메모 편집' : '메모 읽기'}
+      tabIndex={-1}
+      onDrop={event => { event.preventDefault(); setDragging(false); void addFiles(Array.from(event.dataTransfer.files)) }}
+      onDragOver={event => { event.preventDefault(); if (isEditing) setDragging(true) }}
+      onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget as Node)) setDragging(false) }}
+      onPaste={event => {
+        if (!isEditing) return
+        const files = Array.from(event.clipboardData.files)
+        if (files.length) { event.preventDefault(); void addFiles(files) }
+      }}
+    >
       <div className="editor-toolbar">
         <div className="saved-state">{saved ? <Check size={15} /> : <LoaderCircle size={15} className="spin" />}<span>{saved ? '이 기기에 저장됨' : '저장 중'}</span></div>
         <div className="toolbar-actions">
           <button className="icon-button editor-share-button" title="공유" aria-label="메모 공유" disabled={closing || processing || (!title.trim() && !body.trim() && !stillImages.length)} onClick={() => { void flush().catch(() => {}); setShareTarget({}) }}><Share2 size={18} /></button>
           {!currentNote.deletedAt && <button className={`icon-button ${currentNote.pinned ? 'selected' : ''}`} title={currentNote.pinned ? '고정 해제' : '메모 고정'} aria-label={currentNote.pinned ? '고정 해제' : '메모 고정'} disabled={closing || processing} onClick={() => void updateNote(note.id, { pinned: !currentNote.pinned }).catch(error => notify(error.message))}><Pin size={18} /></button>}
-          <button className={`icon-button ${preview ? 'selected' : ''}`} title="미리보기" aria-label="미리보기" aria-pressed={preview} onClick={() => setPreview(!preview)}><Eye size={19} /></button>
+          {isEditing
+            ? <button className="icon-button" title="미리보기" aria-label="미리보기" disabled={closing || processing} onClick={() => setMode('read')}><Eye size={19} /></button>
+            : !currentNote.deletedAt && <button className="button small editor-edit-button" disabled={closing || processing} onClick={() => setMode('edit')}><Pencil size={15} aria-hidden="true" />편집</button>}
           <button className="icon-button" title={currentNote.deletedAt ? '메모 복원' : '휴지통으로 이동'} aria-label={currentNote.deletedAt ? '메모 복원' : '휴지통으로 이동'} disabled={closing || processing} onClick={() => void trash()}>{currentNote.deletedAt ? <RotateCcw size={18} /> : <Trash2 size={18} />}</button>
           <span className="toolbar-divider" />
+          <button type="button" className="icon-button editor-maximize" title={expandLabel} aria-label={expandLabel} disabled={closing} onClick={() => setExpanded(value => !value)}>
+            {expanded ? <Minimize2 size={18} aria-hidden="true" /> : <Maximize2 size={18} aria-hidden="true" />}
+          </button>
           <button className="button small primary" onClick={() => void close()} disabled={processing || closing}>{closing ? '저장 중' : '완료'}</button>
         </div>
       </div>
@@ -188,24 +224,30 @@ export default function NoteEditor({ note, onClose, onPurge, purgeDialogOpen, no
         </button>
       </div>}
       <div className="editor-scroll">
-        <input ref={titleRef} className="editor-title" aria-label="메모 제목" placeholder="어떤 생각을 담아둘까요?" maxLength={200} value={title} disabled={closing || Boolean(currentNote.deletedAt)} onChange={event => { setTitle(event.target.value); changed({ title: event.target.value }) }} />
+        {isEditing
+          ? <input ref={titleRef} className="editor-title" aria-label="메모 제목" placeholder="어떤 생각을 담아둘까요?" maxLength={200} value={title} disabled={closing} onChange={event => { setTitle(event.target.value); changed({ title: event.target.value }) }} />
+          : <h2 className="editor-title editor-read-title">{title.trim() || '제목 없는 메모'}</h2>}
         <div className="editor-date">{new Intl.DateTimeFormat('ko', { year: 'numeric', month: 'long', day: 'numeric', weekday: 'short' }).format(new Date(note.createdAt))}<span>·</span>나만의 메모</div>
-        {preview ? <div className="editor-preview">{body ? <Markdown text={body} /> : <p className="muted">아직 적어둔 내용이 없어요.</p>}</div> : <textarea ref={bodyRef} aria-label="메모 내용" className="editor-body" placeholder={'떠오른 생각, 기억할 문장, 놓치기 아까운 링크.\n무엇이든 편하게 적어두세요.\n\nMarkdown도 사용할 수 있어요.'} value={body} maxLength={500_000} disabled={closing || Boolean(currentNote.deletedAt)} onChange={event => { setBody(event.target.value); changed({ body: event.target.value }) }} />}
+        {isEditing
+          ? <MarkdownComposer textareaRef={bodyRef} value={body} disabled={closing} onChange={value => { setBody(value); changed({ body: value }) }} />
+          : <div className="editor-preview editor-read-body">{body.trim() ? <Markdown text={body} /> : !currentNote.attachments.length && <p className="muted">아직 적어둔 내용이 없어요.</p>}</div>}
         {currentNote.attachments.length > 0 && <div className="editor-images">{currentNote.attachments.map(image => <div className={image.mime === 'video/mp4' ? 'editor-image editor-video' : 'editor-image'} key={image.id}>
           {image.mime === 'video/mp4' ? <VideoView video={image} /> : <button className="image-open" aria-label={`${image.name} 크게 보기`} onClick={() => setLightbox(image)}><ImageView image={image} /></button>}
-          <div className="image-caption"><span title={image.name}>{image.name}<small>{formatBytes(image.size)} · {image.mime === 'video/mp4' ? 'MP4' : 'WebP'}</small></span>{image.mime === 'image/webp' && <button className="icon-button" title="이미지 공유" aria-label={`${image.name} 공유`} disabled={closing || processing} onClick={() => { void flush().catch(() => {}); setShareTarget({ imageId: image.id }) }}><Share2 size={16} /></button>}<button className="icon-button" title={image.mime === 'video/mp4' ? 'MP4로 다운로드' : 'PNG로 다운로드'} aria-label={`${image.name} ${image.mime === 'video/mp4' ? 'MP4' : 'PNG'}로 다운로드`} onClick={() => void download(image)}><Download size={16} /></button>{!currentNote.deletedAt && <button className="icon-button" title="첨부 파일 제거" aria-label={`${image.name} 제거`} disabled={closing || processing} onClick={() => void removeAttachment(note.id, image.id).catch(error => notify(error.message))}><X size={16} /></button>}</div>
+          <div className="image-caption"><span title={image.name}>{image.name}<small>{formatBytes(image.size)} · {image.mime === 'video/mp4' ? 'MP4' : 'WebP'}</small></span>{image.mime === 'image/webp' && <button className="icon-button" title="이미지 공유" aria-label={`${image.name} 공유`} disabled={closing || processing} onClick={() => { void flush().catch(() => {}); setShareTarget({ imageId: image.id }) }}><Share2 size={16} /></button>}<button className="icon-button" title={image.mime === 'video/mp4' ? 'MP4로 다운로드' : 'PNG로 다운로드'} aria-label={`${image.name} ${image.mime === 'video/mp4' ? 'MP4' : 'PNG'}로 다운로드`} onClick={() => void download(image)}><Download size={16} /></button>{isEditing && <button className="icon-button" title="첨부 파일 제거" aria-label={`${image.name} 제거`} disabled={closing || processing} onClick={() => void removeAttachment(note.id, image.id).catch(error => notify(error.message))}><X size={16} /></button>}</div>
         </div>)}</div>}
-        {!currentNote.deletedAt && <>
+        {isEditing ? <>
           <div className={`attachment-drop ${dragging ? 'dragging' : ''}`}>
             <button className="attachment-add" onClick={() => inputRef.current?.click()} disabled={processing || closing}>{processing ? <LoaderCircle className="spin" size={21} /> : <ImagePlus size={21} />}<span>{processing ? '이미지를 가볍게 만드는 중…' : '이미지를 놓거나, 눌러서 추가하세요'}<small>붙여넣기도 가능해요 · PNG / JPG / WebP</small></span></button>
             <details className="image-options"><summary>저장 옵션 <ChevronDown size={14} /></summary><label><input type="checkbox" checked={lossless} onChange={event => setLossless(event.target.checked)} />사진도 무손실로 저장</label><label><input type="checkbox" checked={resize} onChange={event => setResize(event.target.checked)} />긴 변 2,560px로 줄이기</label><p>PNG는 항상 무손실로 저장합니다. 기본 해상도는 유지해요.</p></details>
           </div>
           <label className="tag-input"><span>#</span><input aria-label="태그" placeholder="태그를 쉼표로 구분해 추가" value={tagText} maxLength={600} disabled={closing} onChange={event => { setTagText(event.target.value); changed({ tags: [...new Set(event.target.value.split(',').map(tag => tag.trim().replace(/^#/, '').slice(0, 40)).filter(Boolean))].slice(0, 20) }) }} /></label>
-        </>}
+        </> : draft.current.tags.length > 0 && <ul className="note-tags editor-read-tags" aria-label="태그">
+          {draft.current.tags.map(tag => <li className="selection-tag" key={tag}>#{tag}</li>)}
+        </ul>}
       </div>
-      <footer className="editor-footer"><span>생각은 자유롭게, 저장은 자동으로.</span><span>이미지는 WebP · 다운로드는 PNG</span></footer>
-      <input ref={inputRef} type="file" accept="image/png,image/jpeg,image/webp" multiple hidden aria-label="이미지 파일 선택" onChange={event => { void addFiles(Array.from(event.target.files || [])); event.target.value = '' }} />
-      {dragging && <div className="editor-drag-overlay"><ImagePlus size={40} /><strong>여기에 놓으면 메모에 담겨요</strong></div>}
+      {(isEditing || stillImages.length > 0) && <footer className="editor-footer"><span>{isEditing ? '생각은 자유롭게, 저장은 자동으로.' : null}</span><span>이미지는 WebP · 다운로드는 PNG</span></footer>}
+      {isEditing && <input ref={inputRef} type="file" accept="image/png,image/jpeg,image/webp" multiple hidden aria-label="이미지 파일 선택" onChange={event => { void addFiles(Array.from(event.target.files || [])); event.target.value = '' }} />}
+      {isEditing && dragging && <div className="editor-drag-overlay"><ImagePlus size={40} /><strong>여기에 놓으면 메모에 담겨요</strong></div>}
       {lightbox && <div className="lightbox" role="dialog" aria-modal="true" aria-label="이미지 크게 보기" onClick={() => setLightbox(null)}><button className="lightbox-close icon-button" aria-label="이미지 닫기" onClick={() => setLightbox(null)}><X /></button><ImageView image={lightbox} /><button className="button" onClick={event => { event.stopPropagation(); void download(lightbox) }}><Download size={17} />PNG로 다운로드</button></div>}
       {shareTarget && <ShareDialog title={title} body={body} images={stillImages} initialImageId={shareTarget.imageId} onClose={() => setShareTarget(null)} notify={notify} />}
     </section>
