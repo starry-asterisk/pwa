@@ -18,7 +18,12 @@
 }
 
 .editor-read-tags > li {
-  font-size: 14px;
+  max-width: 100%;
+}
+
+.editor-read-tags button {
+  min-height: 32px;
+  padding-inline: 9px;
 }
 
 @media (max-width: 760px) {

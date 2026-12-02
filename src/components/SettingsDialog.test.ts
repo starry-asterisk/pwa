@@ -39,7 +39,7 @@ beforeEach(() => {
   const client = { auth: { onAuthStateChange: vi.fn().mockReturnValue({ data: { subscription: { unsubscribe: vi.fn() } } }) } } as unknown as SupabaseClient
   props = { config: { url: 'https://project.example.test', anonKey: 'sb_publishable_test', vapidPublicKey: 'public-test-key' },
     client, user: owner, authenticated: true, onSignOut: vi.fn(), onSaveConfig: vi.fn(), onClose: vi.fn(),
-    notify: vi.fn(), onSync: vi.fn(), onAdopt: vi.fn(), syncing: false }
+    notify: vi.fn(), onSync: vi.fn(), onAdopt: vi.fn(), syncing: false, noteOpenSize: 'normal', onNoteOpenSizeChange: vi.fn() }
   container = document.createElement('div')
   document.body.append(container)
   root = createRoot(container)

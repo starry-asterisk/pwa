@@ -1,0 +1,28 @@
+.settings-note-size select {
+  width: min(200px, 100%);
+  min-height: 44px;
+  padding: 8px 11px;
+  border: 1px solid #d8e1ee;
+  border-radius: 7px;
+  background: #fff;
+  color: #526681;
+  font-size: 16px;
+  cursor: pointer;
+}
+
+.settings-version {
+  display: flex;
+  flex-shrink: 0;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 4px 12px;
+  padding: 12px 29px;
+  border-top: 1px solid #e6ecf5;
+  color: var(--muted);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+
+@media (max-width: 760px) {
+  .settings-version { padding: 11px 20px; }
+}

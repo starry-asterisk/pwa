@@ -4,11 +4,13 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import type { LocalOwner } from '../lib/offline-owner'
 import type { DesktopAgent } from '../lib/useDesktopAgent'
 import { Bell, Check, Cloud, Download, HardDrive, LogOut, Mail, RefreshCw, Save, ShieldCheck, Upload, X } from 'lucide-react'
-import type { CloudConfig } from '../types'
+import { version } from '../../package.json'
+import type { CloudConfig, NoteOpenSize } from '../types'
 import { db, formatBytes, requestDurableStorage } from '../lib/db'
 import { exportBackup, importBackup } from '../lib/backup'
 import { sendMagicLink } from '../lib/cloud'
 import { disablePush, enablePush, preparePush, supportsPush, verifyPushRegistration, type PushEnrollmentStage, type PushPreparation } from '../lib/notifications'
+import './SettingsDialog.css'
 
 interface Props {
   config: CloudConfig
@@ -24,6 +26,8 @@ interface Props {
   onWindowsCapture?: (file: File) => void
   desktopAgent?: DesktopAgent
   syncing: boolean
+  noteOpenSize: NoteOpenSize
+  onNoteOpenSizeChange: (size: NoteOpenSize) => void
 }
 
 type Tab = 'general' | 'sync' | 'notifications'
@@ -38,8 +42,9 @@ const pushStageLabels: Record<PushEnrollmentStage, string> = {
   permission: '알림 권한 확인 중…', browser: '브라우저 알림 준비 중…',
   server: '서버에 기기 등록 중…', verify: '서버 등록 확인 중…',
 }
+const buildRevision: string | undefined = import.meta.env.VITE_PWA_REVISION
 
-export default function SettingsDialog({ config, client, user, authenticated, onSignOut, onSaveConfig, onClose, notify, onSync, onAdopt, onWindowsCapture, desktopAgent, syncing }: Props) {
+export default function SettingsDialog({ config, client, user, authenticated, onSignOut, onSaveConfig, onClose, notify, onSync, onAdopt, onWindowsCapture, desktopAgent, syncing, noteOpenSize, onNoteOpenSizeChange }: Props) {
   const dialogId = useId()
   const dialog = useRef<HTMLElement>(null)
   const fileInput = useRef<HTMLInputElement>(null)
@@ -279,6 +284,15 @@ export default function SettingsDialog({ config, client, user, authenticated, on
       <div className="settings-content">
         <div className="settings-panel" role="tabpanel" id={`${dialogId}-panel-${tab}`} aria-labelledby={`${dialogId}-tab-${tab}`}>
           {tab === 'general' && <>
+            <section className="settings-section settings-note-size">
+              <h3 id={`${dialogId}-note-open-size`}>메모 열기 크기</h3>
+              <p className="settings-help" id={`${dialogId}-note-open-size-help`}>PC에서 메모를 열 때 적용되며 기기별로 저장됩니다.</p>
+              <select aria-labelledby={`${dialogId}-note-open-size`} aria-describedby={`${dialogId}-note-open-size-help`} value={noteOpenSize}
+                onChange={event => onNoteOpenSizeChange(event.currentTarget.value === 'maximized' ? 'maximized' : 'normal')}>
+                <option value="normal">일반 크기</option>
+                <option value="maximized">최대화</option>
+              </select>
+            </section>
             <section className="settings-section">
               <div className="settings-section-heading"><h3>이 기기의 보관함</h3><span className="settings-status">로컬 저장</span></div>
               <p className="settings-help">작성한 내용은 이 기기에 먼저 저장됩니다.</p>
@@ -450,6 +464,9 @@ export default function SettingsDialog({ config, client, user, authenticated, on
           </>}
         </div>
       </div>
+      <footer className="settings-version">
+        <span>모아 버전</span><span>v{version}{buildRevision && ` · ${buildRevision}`}</span>
+      </footer>
     </section>
   </div>
 }

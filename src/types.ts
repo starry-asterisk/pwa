@@ -54,3 +54,4 @@ export interface SyncReport {
   pendingPurges?: number
 }
 export type NoteFilter = 'all' | 'pinned' | 'images' | 'trash'
+export type NoteOpenSize = 'normal' | 'maximized'

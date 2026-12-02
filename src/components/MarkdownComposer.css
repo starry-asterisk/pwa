@@ -48,9 +48,66 @@
   color: #8268ad;
 }
 
+.markdown-command-option > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .markdown-command-option[aria-selected='true'] {
   background: #f0ebfa;
   color: #684887;
+}
+
+.markdown-link-menu {
+  width: min(320px, 100%);
+}
+
+.markdown-link-search {
+  position: sticky;
+  z-index: 1;
+  top: 0;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin-bottom: 4px;
+  padding: 3px 8px;
+  border: 1px solid #ded9ed;
+  border-radius: 6px;
+  background: #fff;
+  color: #8268ad;
+}
+
+.markdown-link-search:focus-within {
+  border-color: #9e8dca;
+}
+
+.markdown-link-search > svg {
+  flex-shrink: 0;
+}
+
+.markdown-link-search > input {
+  flex: 1;
+  min-width: 0;
+  min-height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: 3px;
+  background: transparent;
+  color: #46536d;
+  font-size: 16px;
+}
+
+.markdown-link-search > input:focus-visible {
+  outline: 0;
+}
+
+.markdown-link-empty {
+  margin: 0;
+  padding: 9px;
+  color: var(--muted);
+  font-size: 14px;
 }
 
 @media (pointer: coarse) {

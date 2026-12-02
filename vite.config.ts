@@ -1,9 +1,24 @@
+import { execFileSync } from 'node:child_process'
 import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
 import { VitePWA } from 'vite-plugin-pwa'
+
+function buildRevision(): string {
+  const shaPattern = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i
+  const githubSha = process.env.GITHUB_SHA
+  if (githubSha && shaPattern.test(githubSha)) return githubSha.slice(0, 8)
+  try {
+    const head = execFileSync('git', ['rev-parse', 'HEAD'], {
+      cwd: new URL('.', import.meta.url), encoding: 'utf8', timeout: 1000, stdio: ['ignore', 'pipe', 'ignore'],
+    }).trim()
+    return shaPattern.test(head) ? head.slice(0, 8) : ''
+  } catch { return '' }
+}
+
 const base = process.env.VITE_BASE_PATH || '/pwa/'
 export default defineConfig({
   base,
+  define: { 'import.meta.env.VITE_PWA_REVISION': JSON.stringify(buildRevision()) },
   plugins: [react(), VitePWA({
     strategies: 'injectManifest', srcDir: 'src', filename: 'sw.ts',
     registerType: 'prompt', injectRegister: null,

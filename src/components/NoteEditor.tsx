@@ -1,13 +1,13 @@
-import { useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type Ref } from 'react'
+import { useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type MouseEvent, type Ref } from 'react'
 import { useLiveQuery } from 'dexie-react-hooks'
 import { Check, ChevronDown, Download, Eye, ImagePlus, LoaderCircle, Maximize2, Minimize2, Pencil, Pin, RotateCcw, Share2, Trash2, X } from 'lucide-react'
 import { attachFiles, db, formatBytes, removeAttachment, updateNote } from '../lib/db'
 import { downloadBlob, downloadImageAsPng, optimizeImage } from '../lib/media'
 import { DraftSaveQueue } from '../lib/editor-save'
-import type { Attachment, Note } from '../types'
+import type { Attachment, Note, NoteOpenSize } from '../types'
 import ImageView, { VideoView } from './ImageView'
 import Markdown from './Markdown'
-import { MarkdownComposer } from './MarkdownComposer'
+import { MarkdownComposer, type LinkableNote } from './MarkdownComposer'
 import ShareDialog from './ShareDialog'
 import './NoteEditor.css'
 
@@ -16,13 +16,16 @@ export type NoteEditorHandle = { requestClose: () => void | Promise<void>; flush
 interface Props {
   note: Note
   initialMode?: NoteEditorMode
-  onClose: () => void
+  initialSize: NoteOpenSize
+  linkableNotes: readonly LinkableNote[]
+  onOpenLinkedNote: (id: string) => Promise<void>
+  onClose: (tagValue?: string) => void
   onPurge: (note: Note) => void
   purgeDialogOpen: boolean
   notify: (message: string) => void
   ref?: Ref<NoteEditorHandle>
 }
-export default function NoteEditor({ note, initialMode = 'read', onClose, onPurge, purgeDialogOpen, notify, ref }: Props) {
+export default function NoteEditor({ note, initialMode = 'read', initialSize, linkableNotes, onOpenLinkedNote, onClose, onPurge, purgeDialogOpen, notify, ref }: Props) {
   // App supplies the initial snapshot after waiting for active synchronization.
   // Only metadata follows IndexedDB changes; the user's draft remains local here.
   const liveNote = useLiveQuery(async () => (await db.notes.get(note.id)) ?? null, [note.id], note)
@@ -32,7 +35,7 @@ export default function NoteEditor({ note, initialMode = 'read', onClose, onPurg
   const [body, setBody] = useState(note.body)
   const [tagText, setTagText] = useState(note.tags.join(', '))
   const [mode, setMode] = useState(initialMode)
-  const [expanded, setExpanded] = useState(false)
+  const [expanded, setExpanded] = useState(initialSize === 'maximized')
   const isEditing = mode === 'edit' && !currentNote.deletedAt
   const [saved, setSaved] = useState(true)
   const [processing, setProcessing] = useState(false)
@@ -46,6 +49,7 @@ export default function NoteEditor({ note, initialMode = 'read', onClose, onPurg
   const inputRef = useRef<HTMLInputElement>(null)
   const titleRef = useRef<HTMLInputElement>(null)
   const bodyRef = useRef<HTMLTextAreaElement>(null)
+  const editFocus = useRef<'title' | 'body'>(note.title || note.body ? 'body' : 'title')
   const timeout = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const draft = useRef({ title, body, tags: note.tags })
   const mounted = useRef(true)
@@ -67,7 +71,7 @@ export default function NoteEditor({ note, initialMode = 'read', onClose, onPurg
       dialogRef.current?.focus({ preventScroll: true })
       return
     }
-    const input = !draft.current.title && !draft.current.body ? titleRef.current : bodyRef.current
+    const input = editFocus.current === 'title' ? titleRef.current : bodyRef.current
     input?.focus()
   }, [isEditing])
   useEffect(() => {
@@ -114,11 +118,30 @@ export default function NoteEditor({ note, initialMode = 'read', onClose, onPurg
     window.addEventListener('beforeunload', beforeLeave)
     return () => { document.removeEventListener('visibilitychange', saveWhenHidden); window.removeEventListener('beforeunload', beforeLeave) }
   }, [])
-  async function close() {
+  function edit(focus?: 'title' | 'body') {
+    if (currentNote.deletedAt || processingRef.current || closingRef.current || shareTarget || lightbox || purgeDialogOpen) return
+    editFocus.current = focus ?? (draft.current.title || draft.current.body ? 'body' : 'title')
+    setMode('edit')
+  }
+  function editOnDoubleClick(event: MouseEvent<HTMLDivElement>) {
+    if (event.button !== 0 || !(event.target instanceof Element)
+      || event.target.closest('.editor-images, a, button, input, textarea, select, summary, [contenteditable]')) return
+    edit(event.target.closest('.editor-read-title') ? 'title' : 'body')
+  }
+  async function followNoteLink(id: string) {
+    if (processingRef.current || closingRef.current || shareTarget || lightbox || purgeDialogOpen) return
+    closingRef.current = true
+    setClosing(true)
+    try { await onOpenLinkedNote(id) } finally {
+      closingRef.current = false
+      if (mounted.current) setClosing(false)
+    }
+  }
+  async function close(tagValue?: string) {
     if (processingRef.current || closingRef.current) return
     closingRef.current = true
     setClosing(true)
-    try { await flush(); onClose() } catch { /* flush already surfaced the storage error. */ } finally {
+    try { await flush(); onClose(tagValue) } catch { /* flush already surfaced the storage error. */ } finally {
       closingRef.current = false
       if (mounted.current) setClosing(false)
     }
@@ -208,7 +231,7 @@ export default function NoteEditor({ note, initialMode = 'read', onClose, onPurg
           {!currentNote.deletedAt && <button className={`icon-button ${currentNote.pinned ? 'selected' : ''}`} title={currentNote.pinned ? '고정 해제' : '메모 고정'} aria-label={currentNote.pinned ? '고정 해제' : '메모 고정'} disabled={closing || processing} onClick={() => void updateNote(note.id, { pinned: !currentNote.pinned }).catch(error => notify(error.message))}><Pin size={18} /></button>}
           {isEditing
             ? <button className="icon-button" title="미리보기" aria-label="미리보기" disabled={closing || processing} onClick={() => setMode('read')}><Eye size={19} /></button>
-            : !currentNote.deletedAt && <button className="button small editor-edit-button" disabled={closing || processing} onClick={() => setMode('edit')}><Pencil size={15} aria-hidden="true" />편집</button>}
+            : !currentNote.deletedAt && <button className="button small editor-edit-button" disabled={closing || processing} onClick={() => edit()}><Pencil size={15} aria-hidden="true" />편집</button>}
           <button className="icon-button" title={currentNote.deletedAt ? '메모 복원' : '휴지통으로 이동'} aria-label={currentNote.deletedAt ? '메모 복원' : '휴지통으로 이동'} disabled={closing || processing} onClick={() => void trash()}>{currentNote.deletedAt ? <RotateCcw size={18} /> : <Trash2 size={18} />}</button>
           <span className="toolbar-divider" />
           <button type="button" className="icon-button editor-maximize" title={expandLabel} aria-label={expandLabel} disabled={closing} onClick={() => setExpanded(value => !value)}>
@@ -223,14 +246,14 @@ export default function NoteEditor({ note, initialMode = 'read', onClose, onPurg
           <Trash2 size={16} aria-hidden="true" />영구 삭제
         </button>
       </div>}
-      <div className="editor-scroll">
+      <div className="editor-scroll" onDoubleClick={isEditing ? undefined : editOnDoubleClick}>
         {isEditing
           ? <input ref={titleRef} className="editor-title" aria-label="메모 제목" placeholder="어떤 생각을 담아둘까요?" maxLength={200} value={title} disabled={closing} onChange={event => { setTitle(event.target.value); changed({ title: event.target.value }) }} />
           : <h2 className="editor-title editor-read-title">{title.trim() || '제목 없는 메모'}</h2>}
         <div className="editor-date">{new Intl.DateTimeFormat('ko', { year: 'numeric', month: 'long', day: 'numeric', weekday: 'short' }).format(new Date(note.createdAt))}<span>·</span>나만의 메모</div>
         {isEditing
-          ? <MarkdownComposer textareaRef={bodyRef} value={body} disabled={closing} onChange={value => { setBody(value); changed({ body: value }) }} />
-          : <div className="editor-preview editor-read-body">{body.trim() ? <Markdown text={body} /> : !currentNote.attachments.length && <p className="muted">아직 적어둔 내용이 없어요.</p>}</div>}
+          ? <MarkdownComposer textareaRef={bodyRef} value={body} disabled={closing} linkableNotes={linkableNotes} onChange={value => { setBody(value); changed({ body: value }) }} />
+          : <div className="editor-preview editor-read-body">{body.trim() ? <Markdown text={body} onOpenLinkedNote={followNoteLink} /> : !currentNote.attachments.length && <p className="muted">아직 적어둔 내용이 없어요.</p>}</div>}
         {currentNote.attachments.length > 0 && <div className="editor-images">{currentNote.attachments.map(image => <div className={image.mime === 'video/mp4' ? 'editor-image editor-video' : 'editor-image'} key={image.id}>
           {image.mime === 'video/mp4' ? <VideoView video={image} /> : <button className="image-open" aria-label={`${image.name} 크게 보기`} onClick={() => setLightbox(image)}><ImageView image={image} /></button>}
           <div className="image-caption"><span title={image.name}>{image.name}<small>{formatBytes(image.size)} · {image.mime === 'video/mp4' ? 'MP4' : 'WebP'}</small></span>{image.mime === 'image/webp' && <button className="icon-button" title="이미지 공유" aria-label={`${image.name} 공유`} disabled={closing || processing} onClick={() => { void flush().catch(() => {}); setShareTarget({ imageId: image.id }) }}><Share2 size={16} /></button>}<button className="icon-button" title={image.mime === 'video/mp4' ? 'MP4로 다운로드' : 'PNG로 다운로드'} aria-label={`${image.name} ${image.mime === 'video/mp4' ? 'MP4' : 'PNG'}로 다운로드`} onClick={() => void download(image)}><Download size={16} /></button>{isEditing && <button className="icon-button" title="첨부 파일 제거" aria-label={`${image.name} 제거`} disabled={closing || processing} onClick={() => void removeAttachment(note.id, image.id).catch(error => notify(error.message))}><X size={16} /></button>}</div>
@@ -242,7 +265,9 @@ export default function NoteEditor({ note, initialMode = 'read', onClose, onPurg
           </div>
           <label className="tag-input"><span>#</span><input aria-label="태그" placeholder="태그를 쉼표로 구분해 추가" value={tagText} maxLength={600} disabled={closing} onChange={event => { setTagText(event.target.value); changed({ tags: [...new Set(event.target.value.split(',').map(tag => tag.trim().replace(/^#/, '').slice(0, 40)).filter(Boolean))].slice(0, 20) }) }} /></label>
         </> : draft.current.tags.length > 0 && <ul className="note-tags editor-read-tags" aria-label="태그">
-          {draft.current.tags.map(tag => <li className="selection-tag" key={tag}>#{tag}</li>)}
+          {draft.current.tags.map(tag => <li key={tag}>
+            <button type="button" disabled={closing || processing || Boolean(shareTarget) || Boolean(lightbox) || purgeDialogOpen} onClick={() => void close(tag)}>#{tag}</button>
+          </li>)}
         </ul>}
       </div>
       {(isEditing || stillImages.length > 0) && <footer className="editor-footer"><span>{isEditing ? '생각은 자유롭게, 저장은 자동으로.' : null}</span><span>이미지는 WebP · 다운로드는 PNG</span></footer>}

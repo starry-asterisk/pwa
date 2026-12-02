@@ -49,8 +49,11 @@ html{scrollbar-gutter:auto}.sidebar{z-index:70;width:254px;padding-top:max(28px,
 }
 
 .selection-toggle.button.small{margin-left:6px;padding-inline:11px}
-.selection-toggle.selection-active{border-color:#d4c7ef;background:#eee8fd;color:#614293}
-.selection-actions{position:sticky;z-index:12;top:76px;display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:15px;padding:8px 11px 8px 14px;border:1px solid #ded4f4;border-radius:9px;background:#f5f1ff;color:#614293;font-size:14px;font-weight:600}
+.selection-toggle.selection-active{border-color:#d4c7ef;background:#eee8fd;color:#614293;white-space:nowrap}
+.selection-actions{position:sticky;z-index:12;top:76px;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px 10px;margin-bottom:15px;padding:8px 11px 8px 14px;border:1px solid #ded4f4;border-radius:9px;background:#f5f1ff;color:#614293;font-size:14px;font-weight:600}
+.selection-actions>[role=status]{white-space:nowrap}
+.selection-action-buttons{display:flex;flex-wrap:wrap;align-items:center;justify-content:flex-end;gap:6px;margin-inline-start:auto}
+.selection-action-buttons .button{white-space:nowrap}
 .note-card{touch-action:manipulation}
 .note-card.card-selected{border-color:#8b72d0;background:#faf8ff;box-shadow:0 0 0 1px #8b72d0}
 .card-selection-check{display:grid;place-items:center;flex-shrink:0;width:23px;height:23px;border:1px solid #b7a9da;border-radius:6px;background:#fff;color:#fff}
@@ -66,5 +69,15 @@ html{scrollbar-gutter:auto}.sidebar{z-index:70;width:254px;padding-top:max(28px,
 .purge-dialog p{margin:0 0 19px;color:#58677d;font-size:14px;line-height:1.65}
 .purge-dialog .purge-error{color:#a62943}
 .purge-dialog-actions{display:flex;justify-content:flex-end;flex-wrap:wrap;gap:8px}
-@media(max-width:760px){.selection-actions{top:68px}.selection-toggle.button.small{min-height:40px}}
+@media(max-width:760px){
+  .selection-actions{top:68px}
+  .selection-toggle.button.small{min-height:40px}
+  .selection-toggle.selection-active span{display:none}
+}
+@media(max-width:480px){
+  .selection-actions{padding:7px 8px;column-gap:6px;font-size:13px}
+  .selection-action-buttons{gap:4px}
+  .selection-action-buttons .button.small{padding-inline:8px;font-size:12px}
+  .selection-action-buttons .button svg{width:14px}
+}
 @media(any-pointer:coarse){.note-card{-webkit-touch-callout:none;-webkit-user-select:none;user-select:none}}

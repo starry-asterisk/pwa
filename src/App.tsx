@@ -17,7 +17,7 @@ import { useNoteLongPress } from './lib/useNoteLongPress'
 import { usePwaUpdate } from './lib/usePwaUpdate'
 import { disableDesktopAgentCloud, useDesktopAgent } from './lib/useDesktopAgent'
 import { refreshDesktopNotes } from './lib/desktop-notes'
-import type { CloudConfig, Note, NoteFilter, StoredAttachment, StoredImage } from './types'
+import type { CloudConfig, Note, NoteFilter, NoteOpenSize, StoredAttachment, StoredImage } from './types'
 import NoteEditor, { type NoteEditorHandle, type NoteEditorMode } from './components/NoteEditor'
 import SettingsDialog from './components/SettingsDialog'
 import ImageView from './components/ImageView'
@@ -25,6 +25,7 @@ import LoginPushPrompt from './components/LoginPushPrompt'
 import PurgeDialog from './components/PurgeDialog'
 
 const emptyConfig: CloudConfig = { url: '', anonKey: '', vapidPublicKey: '' }
+const noteOpenSizeKey = 'moa-note-open-size'
 const defaultConfig: CloudConfig = {
   url: import.meta.env.VITE_SUPABASE_URL || '', anonKey: import.meta.env.VITE_SUPABASE_ANON_KEY || '',
   vapidPublicKey: import.meta.env.VITE_VAPID_PUBLIC_KEY || '',
@@ -46,7 +47,7 @@ const updateMessages = {
   'apply-error': { message: '새 버전을 적용하지 못했어요.', action: '다시 시도' },
 } as const
 function hasImage(note: Note) { return note.attachments.some(attachment => attachment.mime === 'image/webp') }
-function noteTitle(note: Note) { return note.title.trim() || note.body.trim().split('\n')[0].replace(/^#+\s*/, '').slice(0, 80) || '제목 없는 메모' }
+function noteTitle(note: Note) { return note.title.trim() || note.body.trim().split('\n', 1)[0].replace(/^#+\s*/, '').slice(0, 80) || '제목 없는 메모' }
 function excerpt(body: string) { return body.replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1').replace(/\[([^\]]*)\]\([^)]*\)/g, '$1').replace(/^[#>*-]+\s*/gm, '').replace(/[`*_~]/g, '').trim() }
 function dateLabel(value: string) {
   const date = new Date(value)
@@ -76,7 +77,7 @@ export default function App() {
   const [filter, setFilter] = useState<NoteFilter>('all')
   const [search, setSearch] = useState('')
   const [tag, setTag] = useState<string | null>(null)
-  const [editor, setEditor] = useState<{ note: Note; initialMode: NoteEditorMode } | null>(null)
+  const [editor, setEditor] = useState<{ note: Note; initialMode: NoteEditorMode; token: symbol } | null>(null)
   const editorId = editor?.note.id ?? null
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [sidebarOpen, setSidebarOpen] = useState(false)
@@ -100,6 +101,10 @@ export default function App() {
   const [installEvent, setInstallEvent] = useState<InstallEvent | null>(null)
   const [sort, setSort] = useState<'updated' | 'created' | 'title'>('updated')
   const [gridView, setGridView] = useState(true)
+  const [noteOpenSize, setNoteOpenSize] = useState<NoteOpenSize>(() => {
+    try { return localStorage.getItem(noteOpenSizeKey) === 'maximized' ? 'maximized' : 'normal' }
+    catch { return 'normal' }
+  })
   const searchRef = useRef<HTMLInputElement>(null)
   const toastTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const activeSync = useRef<{ promise: Promise<void>; client: SupabaseClient; ownerId: string } | null>(null)
@@ -120,6 +125,14 @@ export default function App() {
     setToast(message)
     toastTimer.current = setTimeout(() => setToast(''), 5000)
   }, [])
+  const changeNoteOpenSize = useCallback((size: NoteOpenSize) => {
+    try {
+      localStorage.setItem(noteOpenSizeKey, size)
+      setNoteOpenSize(size)
+    } catch {
+      notify('메모 창 크기 설정을 저장하지 못했어요.')
+    }
+  }, [notify])
   const { pwaReady, updateState, update } = usePwaUpdate(notify, () => !editingRef.current && !deletingRef.current)
   const updateToast = updateState === 'idle' || editorId || settingsOpen || purging ? null : updateMessages[updateState]
   const updateBusy = updateState === 'checking' || updateState === 'downloading' || updateState === 'applying'
@@ -152,6 +165,18 @@ export default function App() {
     setEditor(null)
     setPurging(previous => previous?.editorId ? null : previous)
   }, [])
+  const showTaggedNotes = useCallback((tagValue: string) => {
+    setTag(tagValue)
+    setFilter('all')
+  }, [])
+  const closeSelectedEditor = useCallback((tagValue?: string) => {
+    if (!editor || editingRef.current !== editor.token) return
+    closeEditor()
+    if (tagValue !== undefined) {
+      showTaggedNotes(tagValue)
+      setSearch('')
+    }
+  }, [closeEditor, editor, showTaggedNotes])
   const requestEditorClose = useCallback(() => {
     if (deletingRef.current) return
     if (purging) setPurging(null)
@@ -279,8 +304,16 @@ export default function App() {
       data.subscription.unsubscribe()
     }
   }, [client, config.url, configReady, applyUser, notify])
-  const currentNotes = allNotes.filter(note => note.cloudOwnerId === null || note.cloudOwnerId === user?.id)
-  const activeNotes = currentNotes.filter(note => !note.deletedAt)
+  const currentNotes = useMemo(() => allNotes.filter(note => note.cloudOwnerId === null || note.cloudOwnerId === ownerId), [allNotes, ownerId])
+  const activeNotes = useMemo(() => currentNotes.filter(note => !note.deletedAt), [currentNotes])
+  const linkableNotes = useMemo(() => {
+    if (!editorId) return []
+    return activeNotes.filter(note => note.id !== editorId).map(note => ({
+      id: note.id,
+      label: noteTitle(note),
+      searchText: note.tags.join(' '),
+    }))
+  }, [activeNotes, editorId])
   const tags = [...new Set(activeNotes.flatMap(note => note.tags))].sort((a, b) => a.localeCompare(b, 'ko'))
   const currentImageIds = new Set(currentNotes.flatMap(note => note.attachments.map(image => image.id)))
   const totalImageBytes = images.filter(image => currentImageIds.has(image.id)).reduce((sum, image) => sum + image.size, 0)
@@ -308,16 +341,28 @@ export default function App() {
   const selectionScope = JSON.stringify([ownerId, filter, search, tag])
   const selecting = noteSelection?.scope === selectionScope && visibleNotes.length > 0
   const selectedNotes = selecting ? visibleNotes.filter(note => noteSelection.ids.has(note.id)) : []
-  const toggleSelectedNote = (id: string, forceSelected = false) => {
+  const toggleSelectedNote = (id: string) => {
     if (deletingRef.current) return
     setNoteSelection(previous => {
       const ids = new Set(previous?.scope === selectionScope ? previous.ids : [])
-      if (ids.has(id) && !forceSelected) ids.delete(id)
+      if (ids.has(id)) ids.delete(id)
       else ids.add(id)
       return { scope: selectionScope, ids }
     })
   }
-  const longPress = useNoteLongPress(selectionScope, id => toggleSelectedNote(id, true))
+  const selectNoteRange = (anchorId: string, endpointId: string) => {
+    if (deletingRef.current || editingRef.current || settingsOpen || purging) return
+    const anchorIndex = visibleNotes.findIndex(note => note.id === anchorId)
+    const endpointIndex = visibleNotes.findIndex(note => note.id === endpointId)
+    if (anchorIndex < 0 || endpointIndex < 0) return
+    const range = visibleNotes.slice(Math.min(anchorIndex, endpointIndex), Math.max(anchorIndex, endpointIndex) + 1)
+    setNoteSelection(previous => {
+      const ids = new Set(previous?.scope === selectionScope ? previous.ids : [])
+      for (const note of range) ids.add(note.id)
+      return { scope: selectionScope, ids }
+    })
+  }
+  const longPress = useNoteLongPress(JSON.stringify([selectionScope, sort, gridView, editorId, settingsOpen, Boolean(purging), deleting]), selectNoteRange)
   useEffect(() => {
     setNoteSelection(null)
   }, [selectionScope, editorId, settingsOpen])
@@ -391,7 +436,7 @@ export default function App() {
       if (latest.cloudOwnerId !== null && latest.cloudOwnerId !== ownerId) {
         notify('현재 계정의 메모만 열 수 있어요.'); return false
       }
-      setEditor({ note: latest, initialMode })
+      setEditor({ note: latest, initialMode, token })
       setSidebarOpen(false)
       opened = true
       return true
@@ -403,6 +448,30 @@ export default function App() {
     }
   }, [notify, performSync])
   const openNote = useCallback((noteId: string) => runEditorOperation(() => db.notes.get(noteId)), [runEditorOperation])
+  const openLinkedNote = useCallback(async (noteId: string) => {
+    const source = noteEditor.current
+    if (!editor || !source || noteId === editor.note.id) return
+    const owner = userRef.current?.id ?? null
+    const isCurrent = () => editingRef.current === editor.token && (userRef.current?.id ?? null) === owner && !deletingRef.current
+    if (!isCurrent()) return
+
+    try { await source.flushDraft() } catch { return /* The editor reports draft failures. */ }
+    if (!isCurrent()) return
+    try {
+      const target = await db.notes.get(noteId)
+      if (!isCurrent()) return
+      if (!target || target.deletedAt || (target.cloudOwnerId !== null && target.cloudOwnerId !== owner)) {
+        notify('연결된 메모를 열 수 없어요.')
+        return
+      }
+      // Keep the editor lock held during the switch so capture or sync cannot interrupt it.
+      const token = Symbol('editor')
+      editingRef.current = token
+      setEditor({ note: target, initialMode: 'read', token })
+    } catch {
+      if (isCurrent()) notify('연결된 메모를 열 수 없어요.')
+    }
+  }, [editor, notify])
   useEffect(() => {
     if (!client || !user || !authenticated || !online || editorId) return
     const initial = setTimeout(() => { void performSync() }, 600)
@@ -642,23 +711,30 @@ export default function App() {
           {visibleNotes.length > 0 && <button
             type="button"
             className={`button small selection-toggle ${selecting ? 'selection-active' : 'secondary'}`}
+            aria-label={selecting ? '선택 모드 닫기' : '선택'}
             aria-pressed={selecting}
             disabled={deleting}
             onClick={() => setNoteSelection(selecting ? null : { scope: selectionScope, ids: new Set() })}
-          >{selecting ? <X size={16} aria-hidden="true" /> : <ListChecks size={16} aria-hidden="true" />}{selecting ? '선택 해제' : '선택'}</button>}
+          >{selecting ? <X size={16} aria-hidden="true" /> : <ListChecks size={16} aria-hidden="true" />}<span>{selecting ? '선택 모드 닫기' : '선택'}</span></button>}
         </div></div>
         {tag && <div className="active-filter"><span>#{tag}<button aria-label="태그 필터 해제" onClick={() => setTag(null)}><X size={13} /></button></span></div>}
         {selecting && <div className="selection-actions" role="group" aria-label="선택한 메모 관리">
           <span role="status">{selectedNotes.length}개 선택</span>
-          <button
-            type="button"
-            className={`button small ${filter === 'trash' ? 'danger-solid' : 'secondary'}`}
-            disabled={!selectedNotes.length || deleting}
-            onClick={() => {
-              if (filter === 'trash') requestPurge(selectedNotes)
-              else void deleteNotes(selectedNotes.map(note => note.id))
-            }}
-          ><Trash2 size={16} aria-hidden="true" />{filter === 'trash' ? '영구 삭제' : '휴지통으로 이동'}</button>
+          <div className="selection-action-buttons">
+            <button type="button" className="button small secondary" disabled={selectedNotes.length === visibleNotes.length || deleting}
+              onClick={() => setNoteSelection({ scope: selectionScope, ids: new Set(visibleNotes.map(note => note.id)) })}>전체 선택</button>
+            <button type="button" className="button small secondary" disabled={!selectedNotes.length || deleting}
+              onClick={() => setNoteSelection({ scope: selectionScope, ids: new Set() })}>선택 해제</button>
+            <button
+              type="button"
+              className={`button small ${filter === 'trash' ? 'danger-solid' : 'secondary'}`}
+              disabled={!selectedNotes.length || deleting}
+              onClick={() => {
+                if (filter === 'trash') requestPurge(selectedNotes)
+                else void deleteNotes(selectedNotes.map(note => note.id))
+              }}
+            ><Trash2 size={16} aria-hidden="true" />{filter === 'trash' ? '영구 삭제' : '휴지통으로 이동'}</button>
+          </div>
         </div>}
         {visibleNotes.length ? <div className={`notes-grid ${gridView ? '' : 'list-view'}`}>{visibleNotes.map(note => {
           const checked = selecting && noteSelection.ids.has(note.id)
@@ -669,6 +745,7 @@ export default function App() {
           return <article
             className={`note-card ${note.attachments.length ? 'has-image' : ''} ${note.pinned ? 'is-pinned' : ''} ${checked ? 'card-selected' : ''}`}
             key={note.id}
+            data-note-id={note.id}
             tabIndex={0}
             role="button"
             aria-label={`${noteTitle(note)} ${selecting ? '선택' : '메모 열기'}`}
@@ -677,10 +754,12 @@ export default function App() {
             onPointerMove={longPress.move}
             onPointerUp={longPress.end}
             onPointerCancel={longPress.end}
-            onPointerLeave={longPress.end}
+            onPointerLeave={longPress.leave}
+            onLostPointerCapture={longPress.lostCapture}
             onContextMenu={longPress.contextMenu}
             onDragStart={event => { if (event.target instanceof HTMLImageElement) event.preventDefault() }}
-            onClick={event => { if (!longPress.consumeClick(event, note.id)) activate() }}
+            onClickCapture={longPress.preventGestureClick}
+            onClick={activate}
             onKeyDown={event => {
               if (event.target === event.currentTarget && (event.key === 'Enter' || event.key === ' ')) {
                 event.preventDefault()
@@ -689,16 +768,16 @@ export default function App() {
             }}
           >
           {note.attachments[0] && <div className="note-card-image">{note.attachments[0].mime === 'video/mp4' ? <div className="video-card-preview" aria-hidden="true"><Video size={30} /></div> : <ImageView image={note.attachments[0]} />}{note.attachments.length > 1 && <span className="image-count"><ImageIcon size={13} />{note.attachments.length}</span>}</div>}
-          <div className="note-card-content"><div className="note-card-top"><span className={`note-kind ${note.attachments.length ? 'image-kind' : ''}`}>{note.attachments.some(attachment => attachment.mime === 'video/mp4') ? <><Video size={13} />녹화 메모</> : hasImage(note) ? <><ImageIcon size={13} />이미지 메모</> : <><FileText size={13} />텍스트 메모</>}</span>{selecting ? <span className="card-selection-check" aria-hidden="true">{checked && <Check size={15} />}</span> : !note.deletedAt && <button className={`card-pin ${note.pinned ? 'pinned' : ''}`} aria-label={note.pinned ? '고정 해제' : '메모 고정'} title={note.pinned ? '고정 해제' : '메모 고정'} onClick={event => { event.stopPropagation(); void updateNote(note.id, { pinned: !note.pinned }).catch(error => notify(error.message)) }}><Pin size={15} /></button>}</div><h2>{noteTitle(note)}</h2>{note.body && <p className="note-excerpt">{excerpt(note.body)}</p>}{note.tags.length > 0 && <div className="note-tags">{note.tags.slice(0, 3).map(value => selecting ? <span className="selection-tag" key={value}>#{value}</span> : <button key={value} onClick={event => { event.stopPropagation(); setTag(value); setFilter('all') }}>#{value}</button>)}{note.tags.length > 3 && <span>+{note.tags.length - 3}</span>}</div>}<div className="note-card-footer"><time dateTime={note.updatedAt}>{dateLabel(note.updatedAt)}</time><span title={note.cloudOwnerId ? note.dirty ? '동기화 대기' : '동기화됨' : '이 기기에 저장됨'}>{note.cloudOwnerId ? note.dirty ? <Cloud size={14} /> : <CheckCheck size={14} /> : <Check size={14} />}</span></div></div>
+          <div className="note-card-content"><div className="note-card-top"><span className={`note-kind ${note.attachments.length ? 'image-kind' : ''}`}>{note.attachments.some(attachment => attachment.mime === 'video/mp4') ? <><Video size={13} />녹화 메모</> : hasImage(note) ? <><ImageIcon size={13} />이미지 메모</> : <><FileText size={13} />텍스트 메모</>}</span>{selecting ? <span className="card-selection-check" aria-hidden="true">{checked && <Check size={15} />}</span> : !note.deletedAt && <button className={`card-pin ${note.pinned ? 'pinned' : ''}`} aria-label={note.pinned ? '고정 해제' : '메모 고정'} title={note.pinned ? '고정 해제' : '메모 고정'} onClick={event => { event.stopPropagation(); void updateNote(note.id, { pinned: !note.pinned }).catch(error => notify(error.message)) }}><Pin size={15} /></button>}</div><h2>{noteTitle(note)}</h2>{note.body && <p className="note-excerpt">{excerpt(note.body)}</p>}{note.tags.length > 0 && <div className="note-tags">{note.tags.slice(0, 3).map(value => selecting ? <span className="selection-tag" key={value}>#{value}</span> : <button key={value} onClick={event => { event.stopPropagation(); showTaggedNotes(value) }}>#{value}</button>)}{note.tags.length > 3 && <span>+{note.tags.length - 3}</span>}</div>}<div className="note-card-footer"><time dateTime={note.updatedAt}>{dateLabel(note.updatedAt)}</time><span title={note.cloudOwnerId ? note.dirty ? '동기화 대기' : '동기화됨' : '이 기기에 저장됨'}>{note.cloudOwnerId ? note.dirty ? <Cloud size={14} /> : <CheckCheck size={14} /> : <Check size={14} />}</span></div></div>
           </article>
         })}</div> : <section className="empty-state"><div className="empty-art"><div className="art-paper back" /><div className="art-paper front"><span /><span /><span /><div className="art-dot"><Sparkles size={21} /></div></div><div className="art-spark one" /><div className="art-spark two" /></div><h2>{search || tag ? '아직 일치하는 메모가 없어요' : filter === 'trash' ? '휴지통이 비어 있어요' : filter === 'pinned' ? '오래 간직할 생각을 고정해 보세요' : filter === 'images' ? '첫 번째 이미지를 모아보세요' : '작은 기록이 모이는 곳'}</h2><p>{search || tag ? '다른 단어나 태그로 다시 찾아보세요.' : filter === 'trash' ? '휴지통으로 옮긴 메모는 이곳에서 복원할 수 있어요.' : filter === 'pinned' ? '메모의 핀 아이콘을 누르면 이곳에 모입니다.' : '오늘의 생각 한 줄, 좋아하는 사진 한 장.\n무엇이든 담아두면 필요할 때 다시 만날 수 있어요.'}</p>{!search && !tag && filter !== 'trash' && filter !== 'pinned' && <button className="button primary" onClick={() => void newNote()}><Plus size={18} />첫 메모 남기기</button>}<div className="empty-features"><span><FileText size={15} />텍스트와 Markdown</span><span><ImageIcon size={15} />가벼운 WebP 이미지</span><span><WifiOff size={15} />오프라인에서도</span></div></section>}
         <footer className="workspace-footer"><span>나만의 속도로, 차곡차곡.</span><span>{activeNotes.length}개의 기록<span className="footer-divider">·</span>{pwaReady ? '오프라인 준비됨' : '오프라인 준비 중'}</span></footer>
       </div>
       <button className="mobile-fab" aria-label="새 메모" onClick={() => void newNote()}><Plus size={26} /></button>
     </main>
-    {selectedEditor && <NoteEditor key={selectedEditor.note.id} ref={noteEditor} note={selectedEditor.note} initialMode={selectedEditor.initialMode} onClose={closeEditor} onPurge={note => requestPurge([note], true)} purgeDialogOpen={purging?.editorId === selectedEditor.note.id} notify={notify} />}
+    {selectedEditor && <NoteEditor key={selectedEditor.note.id} ref={noteEditor} note={selectedEditor.note} initialMode={selectedEditor.initialMode} initialSize={noteOpenSize} onClose={closeSelectedEditor} onPurge={note => requestPurge([note], true)} purgeDialogOpen={purging?.editorId === selectedEditor.note.id} notify={notify} linkableNotes={linkableNotes} onOpenLinkedNote={openLinkedNote} />}
     {purging && <PurgeDialog count={purging.ids.length} cloud={purging.cloud} busy={deleting} error={purgeError} onCancel={() => setPurging(null)} onConfirm={() => void deleteNotes(purging.ids, purging)} />}
-    {settingsOpen && <SettingsDialog config={config} client={client} user={user} authenticated={authenticated && online} onSignOut={logout} onSaveConfig={saveConfig} onClose={() => setSettingsOpen(false)} notify={notify} onSync={() => performSync(true)} onAdopt={adopt} onWindowsCapture={importWindowsCapture} desktopAgent={desktopAgent} syncing={syncing} />}
+    {settingsOpen && <SettingsDialog config={config} client={client} user={user} authenticated={authenticated && online} onSignOut={logout} onSaveConfig={saveConfig} onClose={() => setSettingsOpen(false)} notify={notify} onSync={() => performSync(true)} onAdopt={adopt} onWindowsCapture={importWindowsCapture} desktopAgent={desktopAgent} syncing={syncing} noteOpenSize={noteOpenSize} onNoteOpenSizeChange={changeNoteOpenSize} />}
     {!editorId && !settingsOpen && !purging && !windowsCaptureIds.length && online && authenticated && client && pushLogin?.client === client && pushLogin.ownerId === user?.id &&
       <LoginPushPrompt key={pushLogin.id} client={client} projectUrl={config.url} ownerId={pushLogin.ownerId} sessionId={pushLogin.id} publicKey={config.vapidPublicKey} workerReady={pwaReady} />}
     {(toast || updateToast) && <div className="notification-stack">
