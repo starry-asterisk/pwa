@@ -3,7 +3,18 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="color-scheme" content="light dark" />
     <meta name="theme-color" content="#7161e8" />
+    <script>
+      try {
+        const mode = JSON.parse(localStorage.getItem('moa-appearance'))?.mode
+        const theme = mode === 'light' || mode === 'dark' ? mode
+          : window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'
+        const root = document.documentElement
+        root.dataset.moaTheme = theme
+        root.style.colorScheme = theme
+      } catch {}
+    </script>
     <meta name="description" content="메모와 이미지를 담아 두고, 내 기기에서 이어 쓰는 개인 기록함. 오프라인에서도 모아두세요." />
     <link rel="icon" type="image/svg+xml" href="%BASE_URL%favicon.svg" />
     <link rel="apple-touch-icon" href="%BASE_URL%apple-touch-icon.png" />

@@ -62,10 +62,12 @@ async function applyDesktopState(pairing: DesktopPairing, remote: DesktopState) 
   }
 }
 
-export async function connectDesktopNotes(token: string, context: DesktopContext): Promise<void> {
+export async function connectDesktopNotes(token: string, context: DesktopContext, ensureCurrent = () => {}): Promise<void> {
+  ensureCurrent()
   await db.transaction('rw', db.notes, db.settings, async () => {
     const previous = await getDesktopPairing()
     const pairing: DesktopPairing = { token, nativeNotes: previous?.nativeNotes ?? {} }
+    ensureCurrent()
     let native = await Dexie.waitFor(writeDesktop(token, { context, upserts: [], deletes: [] }))
     const nativeIds = new Set(native.notes.map(note => note.id))
     const local = (await db.notes.toArray()).filter(note => (note.cloudOwnerId === null || note.cloudOwnerId === context.ownerId)
@@ -75,6 +77,7 @@ export async function connectDesktopNotes(token: string, context: DesktopContext
     let upserts: DesktopChanges['upserts'] = []
     let bytes = 0
     const send = async () => {
+      ensureCurrent()
       if (upserts.length) native = await Dexie.waitFor(writeDesktop(token, { upserts, deletes: [] }))
       upserts = []
       bytes = 0
@@ -86,8 +89,10 @@ export async function connectDesktopNotes(token: string, context: DesktopContext
       bytes += size
     }
     await send()
+    ensureCurrent()
     await setSetting(pairingKey, pairing)
     await applyDesktopState(pairing, native)
+    ensureCurrent()
   })
 }
 

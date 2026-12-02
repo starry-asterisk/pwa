@@ -9,15 +9,41 @@ using Microsoft.Win32;
 
 namespace MoaCapture;
 
+internal sealed record LocalAgentConnectionRequest(string Challenge, string Origin);
+
 internal static class LocalAgentStartup
 {
-    internal const string ConnectUri = "moa-agent://connect";
+    private const string ConnectUri = "moa-agent://connect";
     private const string ProtocolRegistryPath = @"Software\Classes\moa-agent";
     private const string RunRegistryPath = @"Software\Microsoft\Windows\CurrentVersion\Run";
     private const string RunName = "MoaCaptureLocalAgent";
 
-    internal static bool IsConnectionRequest(string[] args) =>
-        args.Any(arg => string.Equals(arg.TrimEnd('/'), ConnectUri, StringComparison.OrdinalIgnoreCase));
+    internal static bool IsConnectionArgument(string arg) => arg.StartsWith("moa-agent:", StringComparison.OrdinalIgnoreCase);
+
+    internal static bool TryParseConnectionRequest(string argument, out LocalAgentConnectionRequest? request)
+    {
+        request = null;
+        if (argument.Length > 512 || argument.Contains('#')) return false;
+        int queryStart = argument.IndexOf('?');
+        string address = queryStart < 0 ? argument : argument[..queryStart];
+        if (!string.Equals(address, ConnectUri, StringComparison.OrdinalIgnoreCase)
+            && !string.Equals(address, ConnectUri + "/", StringComparison.OrdinalIgnoreCase)) return false;
+        if (queryStart < 0) return true; // Older PWA versions start the approved code flow.
+
+        string? challenge = null;
+        string? origin = null;
+        foreach (string parameter in argument[(queryStart + 1)..].Split('&'))
+        {
+            string[] field = parameter.Split('=', 2);
+            if (field.Length != 2) return false;
+            if (field[0] == "challenge" && challenge is null) challenge = field[1];
+            else if (field[0] == "origin" && origin is null) origin = Uri.UnescapeDataString(field[1]);
+            else return false;
+        }
+        if (challenge is null || !LocalAgentPairing.IsPairingHex(challenge) || origin is null || !LocalAgentBridge.OriginAllowed(origin)) return false;
+        request = new(challenge, origin);
+        return true;
+    }
 
     internal static void RegisterProtocol()
     {

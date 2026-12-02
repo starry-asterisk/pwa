@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type FormEvent } from 'react'
+import { useEffect, useId, useRef, useState, type FormEvent, type MouseEvent } from 'react'
 import { useLiveQuery } from 'dexie-react-hooks'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import type { LocalOwner } from '../lib/offline-owner'
@@ -10,6 +10,7 @@ import { db, formatBytes, requestDurableStorage } from '../lib/db'
 import { exportBackup, importBackup } from '../lib/backup'
 import { sendMagicLink } from '../lib/cloud'
 import { disablePush, enablePush, preparePush, supportsPush, verifyPushRegistration, type PushEnrollmentStage, type PushPreparation } from '../lib/notifications'
+import ThemeSettings from './ThemeSettings'
 import './SettingsDialog.css'
 
 interface Props {
@@ -25,6 +26,7 @@ interface Props {
   onAdopt: () => Promise<void>
   onWindowsCapture?: (file: File) => void
   desktopAgent?: DesktopAgent
+  initialSection?: 'desktop-agent'
   syncing: boolean
   noteOpenSize: NoteOpenSize
   onNoteOpenSizeChange: (size: NoteOpenSize) => void
@@ -44,16 +46,20 @@ const pushStageLabels: Record<PushEnrollmentStage, string> = {
 }
 const buildRevision: string | undefined = import.meta.env.VITE_PWA_REVISION
 
-export default function SettingsDialog({ config, client, user, authenticated, onSignOut, onSaveConfig, onClose, notify, onSync, onAdopt, onWindowsCapture, desktopAgent, syncing, noteOpenSize, onNoteOpenSizeChange }: Props) {
+export default function SettingsDialog({ config, client, user, authenticated, onSignOut, onSaveConfig, onClose, notify, onSync, onAdopt, onWindowsCapture, desktopAgent, initialSection, syncing, noteOpenSize, onNoteOpenSizeChange }: Props) {
   const dialogId = useId()
   const dialog = useRef<HTMLElement>(null)
   const fileInput = useRef<HTMLInputElement>(null)
   const captureInput = useRef<HTMLInputElement>(null)
-  const close = useRef(onClose)
-  close.current = onClose
+  const desktopSection = useRef<HTMLElement>(null)
+  const showedInitialSection = useRef(false)
+  const desktopPairAttempt = useRef<AbortController | null>(null)
+  const close = useRef(dismiss)
+  close.current = dismiss
   const [tab, setTab] = useState<Tab>('general')
   const [draft, setDraft] = useState(config)
-  const [desktopCode, setDesktopCode] = useState('')
+  const [desktopPairingUrl, setDesktopPairingUrl] = useState<string | null>(null)
+  const [desktopPairError, setDesktopPairError] = useState('')
   const [vapidKey, setVapidKey] = useState(config.vapidPublicKey)
   const [email, setEmail] = useState('')
   const [mailSent, setMailSent] = useState(false)
@@ -75,7 +81,8 @@ export default function SettingsDialog({ config, client, user, authenticated, on
     typeof Notification === 'undefined' ? 'unsupported' : Notification.permission,
   )
   const pushSupported = supportsPush()
-  const occupied = busy !== null
+  const pairingLink = desktopPairingUrl ?? desktopAgent?.pairingUrl
+  const occupied = busy !== null || desktopPairingUrl !== null
   const ownerId = user?.id ?? null
   const pushContext = useRef<PushContext>({ client, ownerId, authenticated, online })
   pushContext.current = { client, ownerId, authenticated, online }
@@ -91,6 +98,15 @@ export default function SettingsDialog({ config, client, user, authenticated, on
   }), [ownerId])
 
   useEffect(() => { setDraft(config); setVapidKey(config.vapidPublicKey) }, [config])
+
+  useEffect(() => () => {
+    const attempt = desktopPairAttempt.current
+    desktopPairAttempt.current = null
+    attempt?.abort()
+  }, [])
+  useEffect(() => {
+    if (tab !== 'general') desktopPairAttempt.current?.abort()
+  }, [tab])
 
   useEffect(() => {
     pushAlive.current = true
@@ -236,6 +252,44 @@ export default function SettingsDialog({ config, client, user, authenticated, on
     return () => { document.removeEventListener('keydown', keydown); previous?.focus() }
   }, [])
 
+  useEffect(() => {
+    if (!initialSection) { showedInitialSection.current = false; return }
+    if (showedInitialSection.current) return
+    if (tab !== 'general') { setTab('general'); return }
+    if (desktopSection.current) {
+      showedInitialSection.current = true
+      desktopSection.current.scrollIntoView?.({ block: 'start' })
+    }
+  }, [initialSection, tab])
+
+  function dismiss() {
+    desktopPairAttempt.current?.abort()
+    onClose()
+  }
+
+  function startDesktopPairing(event: MouseEvent<HTMLAnchorElement>) {
+    if (!desktopAgent?.pairingUrl || occupied || desktopPairAttempt.current || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) {
+      event.preventDefault()
+      return
+    }
+    const attempt = new AbortController()
+    desktopPairAttempt.current = attempt
+    setDesktopPairingUrl(desktopAgent.pairingUrl)
+    setDesktopPairError('')
+    // Keep the same anchor and href through this update so its default action
+    // opens the approval window using the browser's current user gesture.
+    void desktopAgent.connect(attempt.signal).then(() => {
+      if (!attempt.signal.aborted) notify('이 PC의 에이전트 연결이 완료됐어요.')
+    }).catch(error => {
+      if (!attempt.signal.aborted) setDesktopPairError(error instanceof Error ? error.message : '에이전트 연결을 완료하지 못했어요.')
+    }).finally(() => {
+      if (desktopPairAttempt.current === attempt) {
+        desktopPairAttempt.current = null
+        setDesktopPairingUrl(null)
+      }
+    })
+  }
+
   async function run(name: string, action: () => Promise<unknown>, success?: string) {
     if (occupied) return
     setBusy(name)
@@ -262,11 +316,11 @@ export default function SettingsDialog({ config, client, user, authenticated, on
     : pushChecking || pushServerStatus === 'checking' ? '서버 확인 중…'
       : pushServerStatus === 'missing' ? '서버 미등록' : '서버 확인 필요'
 
-  return <div className="modal-backdrop settings-backdrop" onMouseDown={event => { if (event.target === event.currentTarget) onClose() }}>
+  return <div className="modal-backdrop settings-backdrop" onMouseDown={event => { if (event.target === event.currentTarget) dismiss() }}>
     <section className="settings-dialog" role="dialog" aria-modal="true" aria-labelledby={`${dialogId}-title`} ref={dialog} tabIndex={-1}>
       <header className="settings-header">
         <div><h2 id={`${dialogId}-title`}>설정</h2><p>이 기기의 저장과 연결을 관리하세요.</p></div>
-        <button type="button" className="icon-button" aria-label="설정 닫기" data-dialog-close onClick={onClose}><X size={20} /></button>
+        <button type="button" className="icon-button" aria-label="설정 닫기" data-dialog-close onClick={dismiss}><X size={20} /></button>
       </header>
 
       <nav className="settings-tabs" role="tablist" aria-label="설정 항목">
@@ -284,6 +338,7 @@ export default function SettingsDialog({ config, client, user, authenticated, on
       <div className="settings-content">
         <div className="settings-panel" role="tabpanel" id={`${dialogId}-panel-${tab}`} aria-labelledby={`${dialogId}-tab-${tab}`}>
           {tab === 'general' && <>
+            <ThemeSettings />
             <section className="settings-section settings-note-size">
               <h3 id={`${dialogId}-note-open-size`}>메모 열기 크기</h3>
               <p className="settings-help" id={`${dialogId}-note-open-size-help`}>PC에서 메모를 열 때 적용되며 기기별로 저장됩니다.</p>
@@ -350,15 +405,15 @@ export default function SettingsDialog({ config, client, user, authenticated, on
               </div>
               <p className="settings-help">Windows x64용입니다. 보조 앱을 실행하면 새 버전을 자동으로 확인합니다.</p>
             </section>}
-            {desktopAgent && /Windows/i.test(navigator.userAgent) && <section className="settings-section">
+            {desktopAgent && /Windows/i.test(navigator.userAgent) && <section ref={desktopSection} className="settings-section" aria-labelledby={`${dialogId}-desktop-agent`}>
               <div className="settings-section-heading">
-                <h3>에이전트 연결</h3>
+                <h3 id={`${dialogId}-desktop-agent`}>에이전트 연결</h3>
                 <span className={'settings-status' + (desktopAgent.local === 'connected' ? ' connected' : '')} role="status">
-                  {desktopAgent.local === 'connected' ? '로컬 연결됨' : desktopAgent.local === 'unavailable' ? '연결 확인 필요' : '연결 전'}
+                  {desktopPairingUrl ? '승인 대기 중' : desktopAgent.local === 'connected' ? '로컬 연결됨' : desktopAgent.local === 'unavailable' ? '연결 확인 필요' : '연결 전'}
                 </span>
               </div>
               <p className="settings-help">모아 캡처에서 Codex 연결을 승인하면 모아 창을 닫아도 에이전트가 메모를 작성할 수 있어요. 오프라인에서는 로컬 모델이 필요합니다.</p>
-              {desktopAgent.local === 'connected' ? <>
+              {desktopAgent.local === 'connected' && !desktopPairingUrl ? <>
                 <p className="settings-help">
                   {desktopAgent.cloud === 'connected' ? '동기화를 켰어요. PC가 다시 연결되면 에이전트의 변경 사항을 전송합니다.'
                     : desktopAgent.cloud === 'unavailable' ? '로컬 저장은 사용할 수 있어요. Supabase 동기화 설정을 확인해 주세요.'
@@ -369,25 +424,14 @@ export default function SettingsDialog({ config, client, user, authenticated, on
                 </button>}
               </> : <>
                 <div className="settings-actions">
-                  <a className="button secondary" href="moa-agent://connect">모아 캡처에서 연결 시작</a>
+                  {pairingLink ? <a className="button primary settings-pair-link" href={pairingLink}
+                    aria-disabled={occupied || undefined} onClick={startDesktopPairing}>이 PC에서 연결</a>
+                    : !desktopAgent.pairingPreparationError && <button type="button" className="button primary" disabled>연결 준비 중…</button>}
+                  {desktopPairingUrl && <button type="button" className="button secondary" onClick={() => desktopPairAttempt.current?.abort()}>연결 취소</button>}
                 </div>
-                <form className="settings-inline-form" onSubmit={event => {
-                  event.preventDefault()
-                  void run('desktop-pair', async () => {
-                    await desktopAgent.connect(desktopCode)
-                    setDesktopCode('')
-                  }, '이 PC의 에이전트 연결이 완료됐어요.')
-                }}>
-                  <label className="settings-field">
-                    <span>연결 코드</span>
-                    <input value={desktopCode} onChange={event => setDesktopCode(event.target.value.replace(/\D/g, '').slice(0, 8))}
-                      placeholder="숫자 8자리" inputMode="numeric" autoComplete="off" disabled={occupied} required />
-                  </label>
-                  <button type="submit" className="button primary" disabled={occupied || desktopCode.length !== 8}>
-                    {busy === 'desktop-pair' ? '연결하는 중…' : '이 PC에서 연결'}
-                  </button>
-                </form>
-                <p className="settings-help">연결 화면이 열리지 않으면 모아 캡처를 최신 버전으로 업데이트해 주세요.</p>
+                {desktopPairingUrl && <p className="settings-help settings-approval-status" role="status">모아 캡처에서 연결을 승인해 주세요.</p>}
+                {(desktopPairError || desktopAgent.pairingPreparationError) && <p className="settings-callout" role="alert">{desktopPairError || desktopAgent.pairingPreparationError}</p>}
+                <p className="settings-help">브라우저가 모아 캡처 열기나 로컬 네트워크 접근을 묻으면 허용해 주세요. 연결 화면이 열리지 않으면 모아 캡처를 최신 버전으로 업데이트해 주세요.</p>
               </>}
             </section>}
           </>}

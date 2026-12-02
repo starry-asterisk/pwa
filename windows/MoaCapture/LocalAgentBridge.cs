@@ -84,7 +84,29 @@ internal static class LocalAgentBridge
             string path = request.Url!.AbsolutePath;
             if (path == "/v1/status" && request.HttpMethod == "GET")
             {
-                await WriteAsync(response, 200, new { version = 1, linked = LocalAgentPairing.IsLinked() }, cancellationToken);
+                await WriteAsync(response, 200, new { version = 2, linked = LocalAgentPairing.IsLinked() }, cancellationToken);
+                return;
+            }
+
+            if (path == "/v1/pair/complete" && request.HttpMethod == "POST")
+            {
+                using var requestBody = await ReadAsync(request, 2_048, cancellationToken);
+                var input = requestBody.RootElement;
+                if (input.ValueKind != JsonValueKind.Object) throw new ArgumentException();
+                var fields = input.EnumerateObject();
+                if (!fields.MoveNext() || fields.Current.Name != "verifier" || fields.Current.Value.ValueKind != JsonValueKind.String)
+                    throw new ArgumentException();
+                string? verifier = fields.Current.Value.GetString();
+                if (fields.MoveNext() || !LocalAgentPairing.IsPairingHex(verifier)) throw new ArgumentException();
+
+                string? token = LocalAgentPairing.CompleteApproval(verifier, origin!);
+                if (token is null)
+                {
+                    await WriteAsync(response, 202, new { pending = true }, cancellationToken);
+                    return;
+                }
+                LocalAgentStartup.AfterPairing();
+                await WriteAsync(response, 200, new { token }, cancellationToken);
                 return;
             }
 
@@ -175,7 +197,7 @@ internal static class LocalAgentBridge
         }
     }
 
-    private static bool OriginAllowed(string? origin)
+    internal static bool OriginAllowed(string? origin)
     {
         if (string.Equals(origin, ProductionOrigin, StringComparison.Ordinal)) return true;
 #if DEBUG

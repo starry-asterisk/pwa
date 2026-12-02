@@ -36,6 +36,8 @@ internal static class MoaPwaLauncher
             Process.Start(new ProcessStartInfo(AppUrl) { UseShellExecute = true });
     }
 
+    internal static void OpenAgentSettings() => Process.Start(new ProcessStartInfo(AppUrl + "?agent=connect") { UseShellExecute = true });
+
     internal static nint FindOpenWindow()
     {
         nint match = 0;

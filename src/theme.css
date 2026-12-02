@@ -1,0 +1,165 @@
+:root {
+  color-scheme: light;
+  --page: #f7f8fc;
+  --surface: #fff;
+  --surface-muted: #f8f9fd;
+  --surface-inset: #eff2f8;
+  --ink: #292d3d;
+  --text: #46536d;
+  --muted: #697286;
+  --icon: #707b91;
+  --icon-quiet: #8995ac;
+  --line: #e5e8f1;
+  --line-strong: #d8dfeb;
+  --scrollbar: #cbcfe0;
+  --sidebar-surface: #242631;
+  --backdrop: #22263566;
+  --shadow: #1e234c26;
+  --success-ink: #376e51;
+  --success-soft: #eaf5ef;
+  --success-line: #dbe8df;
+  --danger-ink: #a62943;
+  --danger-soft: #fff0f3;
+  --danger-line: #edcdd5;
+  --warning-ink: #8b4a26;
+  --warning-line: #eacdbf;
+
+  --accent: #7161e8;
+  --accent-dark: color-mix(in srgb, var(--accent) 83%, black);
+  --accent-ink: color-mix(in srgb, var(--accent) 80%, var(--ink));
+  --accent-soft: color-mix(in srgb, var(--accent) 13%, var(--surface));
+  --accent-subtle: color-mix(in srgb, var(--accent) 6%, var(--surface));
+  --accent-border: color-mix(in srgb, var(--accent) 28%, var(--line));
+  --accent-ring: color-mix(in srgb, var(--accent) 78%, var(--ink));
+  --accent-aside: color-mix(in srgb, var(--accent) 49%, white);
+  --accent-aside-soft: color-mix(in srgb, var(--accent) 30%, var(--sidebar-surface));
+}
+
+:root[data-moa-theme='dark'] {
+  color-scheme: dark;
+  --page: #141720;
+  --surface: #1c202b;
+  --surface-muted: #222735;
+  --surface-inset: #262c3b;
+  --ink: #f0f2fa;
+  --text: #d1d8ea;
+  --muted: #a9b3c9;
+  --icon: #a1adc5;
+  --icon-quiet: #8d9ab3;
+  --line: #343d50;
+  --line-strong: #505c72;
+  --scrollbar: #596782;
+  --sidebar-surface: #191c27;
+  --backdrop: #080a10a8;
+  --shadow: #0008;
+  --success-ink: #a4d8b7;
+  --success-soft: #243a31;
+  --success-line: #3f5e50;
+  --danger-ink: #f5aebc;
+  --danger-soft: #422733;
+  --danger-line: #70424f;
+  --warning-ink: #efbf8c;
+  --warning-line: #6e523d;
+  --accent-ink: color-mix(in srgb, var(--accent) 42%, var(--ink));
+  --accent-soft: color-mix(in srgb, var(--accent) 26%, var(--surface));
+  --accent-subtle: color-mix(in srgb, var(--accent) 13%, var(--surface));
+  --accent-border: color-mix(in srgb, var(--accent) 46%, var(--line));
+  --accent-ring: color-mix(in srgb, var(--accent) 57%, var(--ink));
+}
+
+.theme-options {
+  min-inline-size: 0;
+  margin: 12px 0 0;
+  padding: 0;
+  border: 0;
+}
+
+.theme-options legend {
+  margin-bottom: 7px;
+  padding: 0;
+  color: var(--text);
+  font-size: 14px;
+  font-weight: 500;
+}
+
+.theme-mode-options,
+.theme-accent-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.theme-mode-option,
+.theme-accent-option {
+  position: relative;
+  cursor: pointer;
+}
+
+.theme-mode-option > input,
+.theme-accent-option > input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: inherit;
+}
+
+.theme-mode-option > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 44px;
+  padding: 7px 11px;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--text);
+  font-size: 14px;
+}
+
+.theme-mode-option:hover > span {
+  background: var(--surface-muted);
+}
+
+.theme-mode-option > input:checked + span {
+  border-color: var(--accent-ring);
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+}
+
+.theme-accent-option {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+}
+
+.theme-accent-option > span {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  background: var(--swatch);
+  color: white;
+}
+
+.theme-accent-option > span > svg {
+  visibility: hidden;
+}
+
+.theme-accent-option > input:checked + span > svg {
+  visibility: visible;
+}
+
+.theme-accent-option > input:checked + span {
+  box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px var(--accent-ring);
+}
+
+.theme-mode-option > input:focus-visible + span,
+.theme-accent-option > input:focus-visible + span {
+  outline: 3px solid var(--accent-ring);
+  outline-offset: 4px;
+}

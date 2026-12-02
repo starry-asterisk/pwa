@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test'
+import { createHash } from 'node:crypto'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 import { join } from 'node:path'
@@ -258,6 +259,93 @@ test('shows the current version and remembers the chosen desktop note opening si
   await expect(reader.getByRole('button', { name: '메모 화면 최대화', exact: true })).toBeVisible()
   const normalBounds = await reader.boundingBox()
   expect(normalBounds!.width).toBeLessThan(viewport.width)
+})
+
+test('keeps the chosen theme and accent after reload and follows the system setting', async ({ page }) => {
+  const root = page.locator('html')
+  await page.emulateMedia({ colorScheme: 'dark' })
+  await expect(root).toHaveAttribute('data-moa-theme', 'dark')
+  await page.emulateMedia({ colorScheme: 'light' })
+  await expect(root).toHaveAttribute('data-moa-theme', 'light')
+  const accent = () => root.evaluate(element => getComputedStyle(element).getPropertyValue('--accent').trim())
+  const purple = await accent()
+
+  const openSettings = page.getByRole('button', { name: '설정 열기', exact: true })
+  await openSettings.click()
+  const settings = page.getByRole('dialog', { name: '설정', exact: true })
+  await settings.getByRole('radio', { name: '다크', exact: true }).check()
+  await settings.getByRole('radio', { name: '파랑', exact: true }).check()
+  await expect(root).toHaveAttribute('data-moa-theme', 'dark')
+  await expect(root).toHaveAttribute('data-moa-accent', 'blue')
+  await expect.poll(accent).not.toBe(purple)
+  await settings.getByRole('button', { name: '설정 닫기', exact: true }).click()
+  await page.reload()
+  await expect(openSettings).toBeVisible()
+  await expect(root).toHaveAttribute('data-moa-theme', 'dark')
+  await expect(root).toHaveAttribute('data-moa-accent', 'blue')
+
+  await openSettings.click()
+  await settings.getByRole('radio', { name: '시스템 설정', exact: true }).check()
+  await expect(root).toHaveAttribute('data-moa-theme', 'light')
+  await expect(root).toHaveAttribute('data-moa-accent', 'blue')
+})
+
+test('links the browser after Windows approves a matching request without asking for a code', async ({ page }) => {
+  const browserOrigin = new URL(page.url()).origin
+  const token = 'a'.repeat(43)
+  let expectedChallenge: string | null = null
+  let approved = false
+  let attempts = 0
+  let localWrites = 0
+  await page.route('http://127.0.0.1:41737/v1/**', async route => {
+    const request = route.request()
+    const headers = {
+      'Access-Control-Allow-Origin': browserOrigin,
+      'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+      'Access-Control-Allow-Headers': 'Authorization, Content-Type',
+      'Access-Control-Allow-Private-Network': 'true',
+    }
+    const respond = (status: number, json?: unknown) => route.fulfill({ status, headers, json })
+    if (request.method() === 'OPTIONS') return respond(204)
+    const path = new URL(request.url()).pathname
+    if (path === '/v1/status') return respond(200, { version: 2, linked: localWrites > 0 })
+    if (path === '/v1/pair/complete') {
+      const { verifier } = request.postDataJSON() as { verifier: string }
+      expect(verifier).toMatch(/^[0-9a-f]{64}$/)
+      expect(createHash('sha256').update(verifier).digest('hex')).toBe(expectedChallenge)
+      attempts++
+      return approved ? respond(200, { token }) : respond(202, { pending: true })
+    }
+    expect(request.headers().authorization).toBe(`Bearer ${token}`)
+    if (path === '/v1/state' && request.method() === 'POST') localWrites++
+    return respond(200, { notes: [], context: { ownerId: null, deviceId: 'local-device', syncEnabled: false } })
+  })
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, 'userAgent', { get: () => 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/148.0.0.0' })
+  })
+  await page.goto('./?agent=connect')
+  const settings = page.getByRole('dialog', { name: '설정', exact: true })
+  const connect = settings.getByRole('link', { name: '이 PC에서 연결', exact: true })
+  await expect(connect).toHaveAttribute('href', /^moa-agent:\/\/connect\?/)
+  const launch = new URL((await connect.getAttribute('href'))!)
+  expectedChallenge = launch.searchParams.get('challenge')
+  expect(expectedChallenge).toMatch(/^[0-9a-f]{64}$/)
+  expect(launch.searchParams.get('origin')).toBe(browserOrigin)
+  expect([...launch.searchParams.keys()].sort()).toEqual(['challenge', 'origin'])
+  await expect(settings.getByLabel('연결 코드', { exact: true })).toHaveCount(0)
+  // Headless Chromium exercises the page without opening a real Windows approval window.
+  await page.evaluate(() => {
+    document.addEventListener('click', event => {
+      if (event.target instanceof Element && event.target.closest('a[href^="moa-agent://"]')) event.preventDefault()
+    })
+  })
+  await connect.click()
+  await expect(settings.getByText('모아 캡처에서 연결을 승인해 주세요.', { exact: true })).toBeVisible()
+  await expect.poll(() => attempts).toBeGreaterThan(0)
+  expect(localWrites).toBe(0)
+  approved = true
+  await expect(settings.getByText('로컬 연결됨', { exact: true })).toBeVisible()
+  expect(localWrites).toBeGreaterThan(0)
 })
 
 test('filters slash commands, accepts keyboard and pointer selection, and preserves normal slashes', async ({ page }) => {

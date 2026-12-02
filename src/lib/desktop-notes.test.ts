@@ -1,10 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Note } from '../types'
-import { pairDesktop, type DesktopChanges, type DesktopContext } from './desktop-client'
+import { completeDesktopPairing, type DesktopChanges, type DesktopContext } from './desktop-client'
 import { connectDesktopNotes, getDesktopPairing, refreshDesktopNotes } from './desktop-notes'
 import { createNote, db, trashNotes, updateNote } from './db'
 
-const bearer = 'test-only-agent-token-' + 'a'.repeat(32)
+const bearer = 'test-only-agent-token-' + 'a'.repeat(21)
+const verifier = 'ab'.repeat(32)
 const ownerId = 'f485e060-eef0-4f14-9742-57d0891a7cab'
 const otherOwner = 'e485e060-eef0-4f14-9742-57d0891a7cab'
 const deviceId = 'efde59dd-c1dc-4c0b-bbfc-60a89d065a65'
@@ -13,8 +14,8 @@ let context: DesktopContext | null
 const fetchBridge = vi.fn(async (url: string, request: RequestInit) => {
   const path = new URL(url).pathname
   const headers = new Headers(request.headers)
-  if (path === '/v1/pair') {
-    return JSON.parse(String(request.body)).code === '12345678'
+  if (path === '/v1/pair/complete') {
+    return JSON.parse(String(request.body)).verifier === verifier
       ? Response.json({ token: bearer }) : new Response(null, { status: 401 })
   }
   if (path !== '/v1/state' || headers.get('authorization') !== 'Bearer ' + bearer) return new Response(null, { status: 401 })
@@ -45,7 +46,7 @@ describe('Windows desktop note pairing', () => {
     const baseVersion = crypto.randomUUID()
     await db.notes.update(draft.id, { baseVersion })
     expect(fetchBridge).not.toHaveBeenCalled()
-    await connectDesktopNotes(await pairDesktop('12345678'), { ownerId, deviceId, syncEnabled: true })
+    await connectDesktopNotes(await completeDesktopPairing(verifier, new AbortController().signal), { ownerId, deviceId, syncEnabled: true })
     expect((await getDesktopPairing())?.token).toBe(bearer)
     expect(native.get(draft.id)).toMatchObject({ version: draft.version, baseVersion, cloudOwnerId: ownerId })
 
@@ -66,7 +67,7 @@ describe('Windows desktop note pairing', () => {
     const own = await createNote(ownerId, { title: 'first account' })
     const other = await createNote(otherOwner, { title: 'second account' })
     const browserLocal = await createNote(null, { title: 'device local' })
-    const token = await pairDesktop('12345678')
+    const token = await completeDesktopPairing(verifier, new AbortController().signal)
     await connectDesktopNotes(token, { ownerId, deviceId, syncEnabled: true })
     expect(native.has(own.id)).toBe(true)
     expect(native.has(browserLocal.id)).toBe(true)
@@ -77,5 +78,17 @@ describe('Windows desktop note pairing', () => {
     await updateNote(other.id, { title: 'edited in PWA' })
     expect(native.get(other.id)?.title).toBe('edited in PWA')
     expect(native.get(own.id)?.title).toBe(own.title)
+  })
+
+  it('does not persist a pairing when its account or approval stops being current during migration', async () => {
+    let current = true
+    fetchBridge.mockImplementationOnce(async () => {
+      current = false
+      return Response.json({ context: { ownerId, deviceId, syncEnabled: true }, notes: [] })
+    })
+    const ensureCurrent = () => { if (!current) throw new Error('Pairing cancelled') }
+    await expect(connectDesktopNotes(bearer, { ownerId, deviceId, syncEnabled: true }, ensureCurrent)).rejects.toThrow('Pairing cancelled')
+    expect(await getDesktopPairing()).toBeNull()
+    expect(fetchBridge).toHaveBeenCalledTimes(1)
   })
 })

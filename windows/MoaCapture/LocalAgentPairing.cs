@@ -12,9 +12,11 @@ internal static class LocalAgentPairing
 {
     private const int MaximumAttempts = 6;
     private const string PairFile = "pending-agent-link.json";
+    private const string ApprovalFile = "pending-agent-approval.json";
     private const string LinkFile = "agent-link.json";
 
     private sealed record PendingLink(string CodeHash, DateTimeOffset ExpiresAt, int Attempts);
+    private sealed record PendingApproval(string ChallengeHash, string Origin, DateTimeOffset ExpiresAt);
     private sealed record LinkedBrowser(string TokenHash, string Origin);
 
     internal static string DatabasePath => Path.Combine(AppPaths.DataDirectory, "local-notes.sqlite3");
@@ -23,8 +25,27 @@ internal static class LocalAgentPairing
     {
         using var gate = EnterFileGate();
         var code = RandomNumberGenerator.GetInt32(100_000_000).ToString("D8", CultureInfo.InvariantCulture);
+        File.Delete(Path.Combine(AppPaths.DataDirectory, ApprovalFile));
         Write(PairFile, new PendingLink(Hash(code), DateTimeOffset.UtcNow.AddMinutes(5), 0));
         return code;
+    }
+
+    internal static void Approve(LocalAgentConnectionRequest request)
+    {
+        if (!IsPairingHex(request.Challenge) || !LocalAgentBridge.OriginAllowed(request.Origin)) throw new ArgumentException();
+        using var gate = EnterFileGate();
+        File.Delete(Path.Combine(AppPaths.DataDirectory, PairFile));
+        Write(ApprovalFile, new PendingApproval(request.Challenge.ToUpperInvariant(), request.Origin, DateTimeOffset.UtcNow.AddMinutes(5)));
+    }
+
+    internal static string? CompleteApproval(string? verifier, string origin)
+    {
+        if (verifier is null || !IsPairingHex(verifier)) return null;
+        using var gate = EnterFileGate();
+        var pending = Read<PendingApproval>(ApprovalFile);
+        if (pending is null || pending.ExpiresAt <= DateTimeOffset.UtcNow
+            || !StringComparer.Ordinal.Equals(pending.Origin, origin) || !Matches(verifier, pending.ChallengeHash)) return null;
+        return GrantBrowser(origin, ApprovalFile);
     }
 
     internal static bool IsLinked()
@@ -58,18 +79,33 @@ internal static class LocalAgentPairing
             return null;
         }
 
-        var token = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32))
-            .TrimEnd('=').Replace('+', '-').Replace('/', '_');
-        File.Delete(Path.Combine(AppPaths.DataDirectory, PairFile));
-        Write(LinkFile, new LinkedBrowser(Hash(token), origin));
-        return token;
+        return GrantBrowser(origin, PairFile);
     }
 
     internal static void Clear()
     {
         using var gate = EnterFileGate();
         File.Delete(Path.Combine(AppPaths.DataDirectory, PairFile));
+        File.Delete(Path.Combine(AppPaths.DataDirectory, ApprovalFile));
         File.Delete(Path.Combine(AppPaths.DataDirectory, LinkFile));
+    }
+
+    internal static bool IsPairingHex(string? text)
+    {
+        if (text is not { Length: 64 }) return false;
+        foreach (char character in text)
+            if (character is not (>= '0' and <= '9' or >= 'a' and <= 'f')) return false;
+        return true;
+    }
+
+    // Callers hold the pairing gate, so an approval cannot yield more than one token.
+    private static string GrantBrowser(string origin, string pendingFile)
+    {
+        var token = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32))
+            .TrimEnd('=').Replace('+', '-').Replace('/', '_');
+        File.Delete(Path.Combine(AppPaths.DataDirectory, pendingFile));
+        Write(LinkFile, new LinkedBrowser(Hash(token), origin));
+        return token;
     }
 
     private static bool IsDigits(string text)

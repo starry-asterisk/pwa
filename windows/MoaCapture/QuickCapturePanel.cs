@@ -87,7 +87,7 @@ internal sealed class QuickCapturePanel : Border
         foreach (var option in CaptureOptions.Modes)
             menu.Children.Add(MenuButton(option.Label, CaptureIcon(option.Mode), () => capture(option.Mode)));
         menu.Children.Add(Divider());
-        menu.Children.Add(MenuButton("에이전트 연결", "M9,7 H7 A5,5 0 0 0 7,17 H9 M15,7 H17 A5,5 0 0 1 17,17 H15 M8,12 H16", LocalAgentLinkWindow.Open));
+        menu.Children.Add(MenuButton("에이전트 연결", "M9,7 H7 A5,5 0 0 0 7,17 H9 M15,7 H17 A5,5 0 0 1 17,17 H15 M8,12 H16", MoaPwaLauncher.OpenAgentSettings));
         var scroll = new ScrollViewer
         {
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto,

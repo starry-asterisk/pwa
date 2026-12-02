@@ -8,7 +8,7 @@ namespace MoaCapture;
 
 internal sealed class LocalAgentLinkWindow : Window
 {
-    internal LocalAgentLinkWindow()
+    internal LocalAgentLinkWindow(LocalAgentConnectionRequest? request)
     {
         Title = "모아 에이전트 연결";
         Icon = Brand.Image;
@@ -23,6 +23,13 @@ internal sealed class LocalAgentLinkWindow : Window
         heading.Margin = new Thickness(0, 0, 0, 10);
         panel.Children.Add(heading);
         panel.Children.Add(Theme.Label("연결하면 이 Windows 계정의 에이전트가 모아 창을 열지 않고 메모를 읽고 작성·수정하거나 휴지통으로 옮길 수 있습니다."));
+        if (request is not null)
+        {
+            var origin = Theme.Label(request.Origin);
+            origin.Margin = new Thickness(0, 9, 0, 0);
+            AutomationProperties.SetName(origin, $"연결을 요청한 사이트 {request.Origin}");
+            panel.Children.Add(origin);
+        }
         var register = new CheckBox
         {
             Content = "이 PC의 Codex에 모아 도구 등록",
@@ -31,14 +38,18 @@ internal sealed class LocalAgentLinkWindow : Window
             FontSize = 14
         };
         panel.Children.Add(register);
-        var code = Theme.TextBox("");
-        code.IsReadOnly = true;
-        code.Visibility = Visibility.Collapsed;
-        code.HorizontalContentAlignment = HorizontalAlignment.Center;
-        code.FontSize = 24;
-        code.Margin = new Thickness(0, 12, 0, 0);
-        AutomationProperties.SetName(code, "모아 연결 코드");
-        panel.Children.Add(code);
+        TextBox? code = null;
+        if (request is null)
+        {
+            code = Theme.TextBox("");
+            code.IsReadOnly = true;
+            code.Visibility = Visibility.Collapsed;
+            code.HorizontalContentAlignment = HorizontalAlignment.Center;
+            code.FontSize = 24;
+            code.Margin = new Thickness(0, 12, 0, 0);
+            AutomationProperties.SetName(code, "모아 연결 코드");
+            panel.Children.Add(code);
+        }
 
         var status = Theme.Label("");
         status.Foreground = Theme.Muted;
@@ -58,12 +69,13 @@ internal sealed class LocalAgentLinkWindow : Window
             HorizontalAlignment = HorizontalAlignment.Right,
             Margin = new Thickness(0, 15, 0, 0)
         };
-        var close = Theme.Button("닫기");
+        var close = Theme.Button(request is null ? "닫기" : "취소");
         close.IsCancel = true;
         close.Click += (_, _) => Close();
         buttons.Children.Add(close);
         var approve = Theme.Button("연결 허용", primary: true);
-        approve.IsDefault = true;
+        approve.IsDefault = request is null;
+        if (request is not null) Loaded += (_, _) => close.Focus();
         approve.Click += async (_, _) =>
         {
             approve.IsEnabled = false;
@@ -71,24 +83,41 @@ internal sealed class LocalAgentLinkWindow : Window
             register.IsEnabled = false;
             try
             {
-                code.Text = LocalAgentPairing.OpenPairing();
                 LocalAgentStartup.StartBridge();
-                code.Visibility = Visibility.Visible;
-                code.Focus();
-                code.SelectAll();
-                status.Text = "모아 설정에 이 코드를 입력하세요. 코드는 5분간 사용할 수 있어요.";
-                if (register.IsChecked == true)
-                    status.Text += "\n" + await LocalAgentStartup.RegisterCodexAsync();
-                fallback.Text = $"\"{LocalAgentStartup.McpExecutable}\" --mcp";
-                fallback.Visibility = Visibility.Visible;
+                if (request is not null)
+                {
+                    LocalAgentPairing.Approve(request);
+                    status.Text = "Windows에서 연결을 허용했어요. 모아 설정으로 돌아가 연결 상태를 확인해 주세요.";
+                }
+                else if (code is not null)
+                {
+                    code.Text = LocalAgentPairing.OpenPairing();
+                    code.Visibility = Visibility.Visible;
+                    code.Focus();
+                    code.SelectAll();
+                    status.Text = "모아 설정에 이 코드를 입력하세요. 코드는 5분간 사용할 수 있어요.";
+                }
+                close.Content = "닫기";
             }
             catch (Exception exception) when (exception is System.IO.IOException or UnauthorizedAccessException
                 or InvalidOperationException or System.ComponentModel.Win32Exception or System.Text.Json.JsonException)
             {
                 AppPaths.Log(exception);
-                status.Text += "\n이 PC의 연결 설정을 완료하지 못했어요. 모아 캡처에서 다시 시도해 주세요.";
-                approve.IsEnabled = code.Visibility != Visibility.Visible;
-                register.IsEnabled = approve.IsEnabled;
+                status.Text = "이 PC의 연결 설정을 완료하지 못했어요. 다시 시도해 주세요.";
+                approve.IsEnabled = true;
+                register.IsEnabled = true;
+                return;
+            }
+
+            fallback.Text = $"\"{LocalAgentStartup.McpExecutable}\" --mcp";
+            fallback.Visibility = Visibility.Visible;
+            if (register.IsChecked != true) return;
+            try { status.Text += "\n" + await LocalAgentStartup.RegisterCodexAsync(); }
+            catch (Exception exception) when (exception is System.IO.IOException or UnauthorizedAccessException
+                or InvalidOperationException or System.ComponentModel.Win32Exception or System.Text.Json.JsonException)
+            {
+                AppPaths.Log(exception);
+                status.Text += "\nCodex에 자동 등록하지 못했어요. 아래 경로로 로컬 MCP를 등록할 수 있습니다.";
             }
         };
         buttons.Children.Add(approve);
@@ -96,9 +125,9 @@ internal sealed class LocalAgentLinkWindow : Window
         Content = panel;
     }
 
-    internal static void Open()
+    internal static void Open(LocalAgentConnectionRequest? request)
     {
-        var window = new LocalAgentLinkWindow();
+        var window = new LocalAgentLinkWindow(request);
         window.ShowDialog();
     }
 }

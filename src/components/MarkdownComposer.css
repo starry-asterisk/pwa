@@ -23,13 +23,13 @@
   overflow: auto;
   overscroll-behavior: contain;
   scrollbar-width: thin;
-  scrollbar-color: #d6d4e3 transparent;
+  scrollbar-color: var(--scrollbar) transparent;
   padding: 4px;
-  border: 1px solid #ded9ed;
+  border: 1px solid var(--accent-border);
   border-radius: 10px;
-  background: #fff;
-  color: #46536d;
-  box-shadow: 0 10px 25px #25204a24;
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: 0 10px 25px var(--shadow);
 }
 
 .markdown-command-option {
@@ -45,7 +45,7 @@
 
 .markdown-command-option > svg {
   flex-shrink: 0;
-  color: #8268ad;
+  color: var(--accent-ink);
 }
 
 .markdown-command-option > span {
@@ -56,8 +56,8 @@
 }
 
 .markdown-command-option[aria-selected='true'] {
-  background: #f0ebfa;
-  color: #684887;
+  background: var(--accent-soft);
+  color: var(--accent-ink);
 }
 
 .markdown-link-menu {
@@ -73,14 +73,14 @@
   gap: 7px;
   margin-bottom: 4px;
   padding: 3px 8px;
-  border: 1px solid #ded9ed;
+  border: 1px solid var(--accent-border);
   border-radius: 6px;
-  background: #fff;
-  color: #8268ad;
+  background: var(--surface);
+  color: var(--accent-ink);
 }
 
 .markdown-link-search:focus-within {
-  border-color: #9e8dca;
+  border-color: var(--accent-border);
 }
 
 .markdown-link-search > svg {
@@ -95,7 +95,7 @@
   border: 0;
   border-radius: 3px;
   background: transparent;
-  color: #46536d;
+  color: var(--text);
   font-size: 16px;
 }
 

@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import type { CloudConfig } from '../types'
 import { getDeviceId, getSetting, setSetting } from './db'
-import { configureDesktopCloud, pairDesktop, type DesktopPairing } from './desktop-client'
+import { completeDesktopPairing, configureDesktopCloud, prepareDesktopPairing, type DesktopPairing, type DesktopPairingRequest } from './desktop-client'
 import { connectDesktopNotes, getDesktopPairing, refreshDesktopNotes } from './desktop-notes'
 
 const authorizationKey = 'desktop-agent-cloud'
@@ -23,8 +23,16 @@ interface Options {
 export interface DesktopAgent {
   local: 'unlinked' | 'connected' | 'unavailable'
   cloud: 'inactive' | 'connected' | 'unavailable'
-  connect: (code: string) => Promise<void>
+  pairingUrl: string | null
+  pairingPreparationError: string
+  connect: (signal: AbortSignal) => Promise<void>
   retry: () => Promise<void>
+}
+
+interface PairingPreparation {
+  context: Options
+  request?: DesktopPairingRequest
+  error?: string
 }
 
 function withDesktopAuthorization<T>(work: () => Promise<T>) {
@@ -76,6 +84,31 @@ export function useDesktopAgent(options: Options): DesktopAgent {
   current.current = options
   const [local, setLocal] = useState<DesktopAgent['local']>('unlinked')
   const [cloud, setCloud] = useState<DesktopAgent['cloud']>('inactive')
+  const [preparation, setPreparation] = useState<PairingPreparation | null>(null)
+  const [preparationCycle, setPreparationCycle] = useState(0)
+  const pairingAttempt = useRef<AbortController | null>(null)
+
+  const isPairingContextCurrent = (context: Options) => current.current.ready
+    && current.current.ownerId === context.ownerId
+    && current.current.client === context.client
+    && current.current.config.url === context.config.url
+  const currentPreparation = preparation && isPairingContextCurrent(preparation.context) ? preparation : null
+
+  useEffect(() => {
+    if (!ready || !/Windows/i.test(navigator.userAgent)) return
+    const context = current.current
+    let active = true
+    void prepareDesktopPairing(location.origin).then(request => {
+      if (active) setPreparation({ context, request })
+    }).catch(error => {
+      if (active) setPreparation({ context, error: error instanceof Error ? error.message : '에이전트 연결을 준비하지 못했어요.' })
+    })
+    return () => { active = false }
+  }, [ready, ownerId, client, config.url, preparationCycle])
+
+  useEffect(() => () => {
+    pairingAttempt.current?.abort(new Error('계정 또는 동기화 연결이 바뀌었어요. 에이전트 연결을 다시 시작해 주세요.'))
+  }, [ready, ownerId, client, config.url])
 
   async function updateCloud(pairing: DesktopPairing, context: Options, force = false) {
     if (!context.ready) return
@@ -141,24 +174,44 @@ export function useDesktopAgent(options: Options): DesktopAgent {
     return () => { active = false }
   }, [ready, authenticated, ownerId, client, config.url, config.anonKey])
 
-  async function connect(code: string) {
+  async function connect(signal: AbortSignal) {
     const context = current.current
-    if (!context.ready) throw new Error('모아의 계정이 준비되면 연결할 수 있어요.')
-    const token = await pairDesktop(code)
-    const deviceId = await getDeviceId()
-    const latest = current.current
-    if (latest.ownerId !== context.ownerId || latest.client !== context.client) throw new Error('계정이 바뀌었습니다. 모아 캡처에서 새 코드를 확인해 주세요.')
-    await connectDesktopNotes(token, { ownerId: context.ownerId, deviceId, syncEnabled: context.ownerId !== null })
-    setLocal('connected')
-    const pairing = await getDesktopPairing()
-    if (pairing) {
-      try { await updateCloud(pairing, latest, true) } catch { setCloud('unavailable') }
+    const request = currentPreparation?.request
+    if (!request || !context.ready) throw new Error('연결 준비가 끝나면 다시 시도해 주세요.')
+    signal.throwIfAborted()
+    if (pairingAttempt.current) throw new Error('이미 연결 승인을 기다리고 있어요.')
+    const attempt = new AbortController()
+    pairingAttempt.current = attempt
+    const waiting = AbortSignal.any([attempt.signal, signal])
+    const ensureCurrent = () => {
+      waiting.throwIfAborted()
+      if (!isPairingContextCurrent(context)) throw new Error('계정이 바뀌었어요. 에이전트 연결을 다시 시작해 주세요.')
+    }
+    setPreparation(null)
+    setPreparationCycle(value => value + 1)
+    try {
+      const token = await completeDesktopPairing(request.verifier, waiting)
+      ensureCurrent()
+      const deviceId = await getDeviceId()
+      await withDesktopAuthorization(async () => {
+        ensureCurrent()
+        await connectDesktopNotes(token, { ownerId: context.ownerId, deviceId, syncEnabled: context.ownerId !== null }, ensureCurrent)
+      })
+      ensureCurrent()
+      setLocal('connected')
+      const pairing = await getDesktopPairing()
+      ensureCurrent()
+      if (pairing) {
+        try { await updateCloud(pairing, current.current, true) } catch { if (isPairingContextCurrent(context)) setCloud('unavailable') }
+      }
+    } finally {
+      if (pairingAttempt.current === attempt) pairingAttempt.current = null
     }
   }
 
   async function retry() {
     const pairing = await getDesktopPairing()
-    if (!pairing) throw new Error('연결 코드를 입력해 주세요.')
+    if (!pairing) throw new Error('이 PC에서 연결을 시작해 주세요.')
     try {
       await refreshDesktopNotes()
       setLocal('connected')
@@ -169,5 +222,8 @@ export function useDesktopAgent(options: Options): DesktopAgent {
     }
   }
 
-  return { local, cloud, connect, retry }
+  return {
+    local, cloud, pairingUrl: currentPreparation?.request?.url ?? null,
+    pairingPreparationError: currentPreparation?.error ?? '', connect, retry,
+  }
 }

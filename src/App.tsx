@@ -79,7 +79,8 @@ export default function App() {
   const [tag, setTag] = useState<string | null>(null)
   const [editor, setEditor] = useState<{ note: Note; initialMode: NoteEditorMode; token: symbol } | null>(null)
   const editorId = editor?.note.id ?? null
-  const [settingsOpen, setSettingsOpen] = useState(false)
+  const [settingsView, setSettingsView] = useState<'general' | 'desktop-agent' | null>(null)
+  const settingsOpen = settingsView !== null
   const [sidebarOpen, setSidebarOpen] = useState(false)
   const [config, setConfig] = useState<CloudConfig>(defaultConfig)
   const [configReady, setConfigReady] = useState(false)
@@ -147,7 +148,7 @@ export default function App() {
   const importWindowsCapture = useCallback((file: File) => {
     void receiveCaptureFile(file).then(capture => {
       setWindowsCaptureOpenError('')
-      setSettingsOpen(false)
+      setSettingsView(null)
       queueWindowsCapture(capture)
     }).catch((error: unknown) => reportWindowsCaptureError(error instanceof Error ? error : new Error('캡처 파일을 열지 못했습니다.')))
   }, [queueWindowsCapture, reportWindowsCaptureError])
@@ -183,6 +184,14 @@ export default function App() {
     else return noteEditor.current?.requestClose()
   }, [purging])
   useNoteBackNavigation(editorId, requestEditorClose)
+  useEffect(() => {
+    if (editorId) return
+    const url = new URL(window.location.href)
+    if (url.searchParams.get('agent') !== 'connect') return
+    url.searchParams.delete('agent')
+    window.history.replaceState(window.history.state, '', url)
+    setSettingsView('desktop-agent')
+  }, [editorId])
   const applyUser = useCallback((next: LocalOwner | null) => {
     if ((userRef.current?.id ?? null) !== (next?.id ?? null)) {
       closeEditor()
@@ -687,14 +696,14 @@ export default function App() {
       <div className="tag-section"><div className="section-label">나의 태그 <Hash size={14} /></div>{tags.length ? tags.map(value => <button className={`tag-nav ${tag === value ? 'active' : ''}`} key={value} onClick={() => { setTag(tag === value ? null : value); setFilter('all'); setSidebarOpen(false) }}><span className="tag-dot" />{value}<small>{activeNotes.filter(note => note.tags.includes(value)).length}</small></button>) : <p className="tag-empty">메모에 태그를 달면<br />이곳에 모아드릴게요.</p>}</div>
       <div className="sidebar-bottom">
         <div className="storage-card"><div><span>첨부 파일 보관함</span><span>{formatBytes(totalImageBytes)}</span></div><div className="storage-track"><span style={{ width: `${Math.max(totalImageBytes ? 2 : 0, Math.min(100, totalImageBytes / 1_000_000_000 * 100))}%` }} /></div><small>이 기기에 보관한 이미지와 영상</small></div>
-        <button className="account-button" onClick={() => setSettingsOpen(true)}><div className="avatar">{user?.email?.slice(0, 1).toUpperCase() || <FolderHeart size={19} />}</div><span><strong>{user?.email?.split('@')[0] || '나만의 공간'}</strong><small>{user ? '동기화 계정' : '로컬 전용 모드'}</small></span><Settings2 size={18} /></button>
+        <button className="account-button" onClick={() => setSettingsView('general')}><div className="avatar">{user?.email?.slice(0, 1).toUpperCase() || <FolderHeart size={19} />}</div><span><strong>{user?.email?.split('@')[0] || '나만의 공간'}</strong><small>{user ? '동기화 계정' : '로컬 전용 모드'}</small></span><Settings2 size={18} /></button>
       </div>
     </aside>
     <main className="main-area">
-      <header className="topbar"><button className="icon-button mobile-menu" aria-label="메뉴 열기" onClick={() => setSidebarOpen(true)}><Menu size={22} /></button><div className="breadcrumb">나의 공간<span>/</span><strong>{pageTitle}</strong></div><div className="topbar-actions"><button className={`sync-status ${syncError ? 'warning' : ''}`} aria-label={syncLabel} title={syncError || (lastSynced ? `마지막 동기화: ${new Date(lastSynced).toLocaleString('ko')}` : '동기화 설정')} onClick={() => user ? void performSync(true) : setSettingsOpen(true)}>{!online ? <WifiOff size={16} /> : syncing ? <LoaderCircle size={16} className="spin" /> : user ? <Cloud size={16} /> : <CloudOff size={16} />}<span>{syncLabel}</span></button><button className="icon-button" aria-label="설정 열기" title="설정" onClick={() => setSettingsOpen(true)}><Settings2 size={20} /></button></div></header>
+      <header className="topbar"><button className="icon-button mobile-menu" aria-label="메뉴 열기" onClick={() => setSidebarOpen(true)}><Menu size={22} /></button><div className="breadcrumb">나의 공간<span>/</span><strong>{pageTitle}</strong></div><div className="topbar-actions"><button className={`sync-status ${syncError ? 'warning' : ''}`} aria-label={syncLabel} title={syncError || (lastSynced ? `마지막 동기화: ${new Date(lastSynced).toLocaleString('ko')}` : '동기화 설정')} onClick={() => user ? void performSync(true) : setSettingsView('general')}>{!online ? <WifiOff size={16} /> : syncing ? <LoaderCircle size={16} className="spin" /> : user ? <Cloud size={16} /> : <CloudOff size={16} />}<span>{syncLabel}</span></button><button className="icon-button" aria-label="설정 열기" title="설정" onClick={() => setSettingsView('general')}><Settings2 size={20} /></button></div></header>
       <div className="workspace" onDragOver={event => { if (!editorId) event.preventDefault() }} onDrop={event => { if (!editorId) { event.preventDefault(); void importImages(Array.from(event.dataTransfer.files)) } }}>
         <section className="page-heading"><div><div className="eyebrow"><span />KEEP YOUR LITTLE THINGS</div><h1>{pageTitle}<span>{visibleNotes.length}</span></h1><p>{filter === 'trash' ? '휴지통의 메모를 복원하거나 영구 삭제할 수 있어요.' : filter === 'images' ? '눈에 담았던 순간을, 한곳에 모아두세요.' : filter === 'pinned' ? '자주 꺼내 보고 싶은 생각들을 모았어요.' : '스치는 생각부터 소중한 순간까지, 가볍게 담아두세요.'}</p></div><button className="button primary heading-new" onClick={() => void newNote()}><Plus size={18} />새 메모</button></section>
-        {!user && <div className="local-banner"><div className="banner-icon"><CheckCheck size={19} /></div><p><strong>지금은 이 기기에 안전하게 담고 있어요.</strong><span>인터넷 없이도 기록하고, 준비되면 내 기기들을 연결하세요.</span></p><button onClick={() => setSettingsOpen(true)}>기기 연결</button></div>}
+        {!user && <div className="local-banner"><div className="banner-icon"><CheckCheck size={19} /></div><p><strong>지금은 이 기기에 안전하게 담고 있어요.</strong><span>인터넷 없이도 기록하고, 준비되면 내 기기들을 연결하세요.</span></p><button onClick={() => setSettingsView('general')}>기기 연결</button></div>}
         {user && localCount > 0 && <div className="local-banner"><div className="banner-icon"><Cloud size={19} /></div><p><strong>이 기기에만 있는 메모가 {localCount}개 있어요.</strong><span>계정에 연결하면 다른 기기에서도 볼 수 있습니다.</span></p><button onClick={() => void adopt().catch(error => notify(error.message))}>함께 동기화</button></div>}
         {windowsCaptureOpenError && <div className="local-banner">
           <div className="banner-icon"><FileText size={19} aria-hidden="true" /></div>
@@ -777,7 +786,7 @@ export default function App() {
     </main>
     {selectedEditor && <NoteEditor key={selectedEditor.note.id} ref={noteEditor} note={selectedEditor.note} initialMode={selectedEditor.initialMode} initialSize={noteOpenSize} onClose={closeSelectedEditor} onPurge={note => requestPurge([note], true)} purgeDialogOpen={purging?.editorId === selectedEditor.note.id} notify={notify} linkableNotes={linkableNotes} onOpenLinkedNote={openLinkedNote} />}
     {purging && <PurgeDialog count={purging.ids.length} cloud={purging.cloud} busy={deleting} error={purgeError} onCancel={() => setPurging(null)} onConfirm={() => void deleteNotes(purging.ids, purging)} />}
-    {settingsOpen && <SettingsDialog config={config} client={client} user={user} authenticated={authenticated && online} onSignOut={logout} onSaveConfig={saveConfig} onClose={() => setSettingsOpen(false)} notify={notify} onSync={() => performSync(true)} onAdopt={adopt} onWindowsCapture={importWindowsCapture} desktopAgent={desktopAgent} syncing={syncing} noteOpenSize={noteOpenSize} onNoteOpenSizeChange={changeNoteOpenSize} />}
+    {settingsOpen && <SettingsDialog initialSection={settingsView === 'desktop-agent' ? 'desktop-agent' : undefined} config={config} client={client} user={user} authenticated={authenticated && online} onSignOut={logout} onSaveConfig={saveConfig} onClose={() => setSettingsView(null)} notify={notify} onSync={() => performSync(true)} onAdopt={adopt} onWindowsCapture={importWindowsCapture} desktopAgent={desktopAgent} syncing={syncing} noteOpenSize={noteOpenSize} onNoteOpenSizeChange={changeNoteOpenSize} />}
     {!editorId && !settingsOpen && !purging && !windowsCaptureIds.length && online && authenticated && client && pushLogin?.client === client && pushLogin.ownerId === user?.id &&
       <LoginPushPrompt key={pushLogin.id} client={client} projectUrl={config.url} ownerId={pushLogin.ownerId} sessionId={pushLogin.id} publicKey={config.vapidPublicKey} workerReady={pwaReady} />}
     {(toast || updateToast) && <div className="notification-stack">

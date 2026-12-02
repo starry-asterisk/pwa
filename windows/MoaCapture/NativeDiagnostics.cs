@@ -26,6 +26,7 @@ public static class NativeDiagnostics
             CheckHandoffDirectories();
             CheckLocalAgentStore();
             CheckQuickNotes();
+            CheckAgentConnectionRequest();
             CheckInstalledAgentExecutable();
             var panel = new StackPanel { Margin = new Thickness(36), Background = Brushes.White };
             panel.Children.Add(new TextBlock { Text = "MOA CAPTURE TEST 12345", FontSize = 34, FontWeight = FontWeights.Bold, Foreground = Brushes.Black });
@@ -149,7 +150,8 @@ public static class NativeDiagnostics
                     downloadsAndDocumentsFallback = true,
                     protectedPathRejected = true,
                     explicitHandoffDirectory = true,
-                    localAgentStore = true
+                    localAgentStore = true,
+                    agentApprovalProtocol = true
                 },
                 monitorCount = snapshots.Count,
                 width = capture.Width,
@@ -175,6 +177,23 @@ public static class NativeDiagnostics
             session?.Cancel();
             fixture?.Close();
         }
+    }
+
+    private static void CheckAgentConnectionRequest()
+    {
+        const string origin = "https://starry-asterisk.github.io";
+        string challenge = new('a', 64);
+        string url = $"moa-agent://connect?challenge={challenge}&origin={Uri.EscapeDataString(origin)}";
+        Require(LocalAgentStartup.TryParseConnectionRequest(url, out var request)
+            && request is { Origin: origin } && request.Challenge == challenge,
+            "The native handler did not accept a valid Moa approval request.");
+        Require(LocalAgentStartup.TryParseConnectionRequest("moa-agent://connect", out var legacy) && legacy is null,
+            "The installed helper did not recognize the previous PWA connection request.");
+        Require(!LocalAgentStartup.TryParseConnectionRequest(url + "&challenge=" + challenge, out _)
+            && !LocalAgentStartup.TryParseConnectionRequest(url + "#fragment", out _)
+            && !LocalAgentStartup.TryParseConnectionRequest(url.Replace(challenge, challenge.ToUpperInvariant(), StringComparison.Ordinal), out _)
+            && !LocalAgentStartup.TryParseConnectionRequest(url.Replace("starry-asterisk.github.io", "unrelated.invalid", StringComparison.Ordinal), out _),
+            "The native handler accepted an invalid or foreign Moa approval request.");
     }
 
     private static void CheckInstalledAgentExecutable()

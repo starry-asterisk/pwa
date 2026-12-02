@@ -10,6 +10,10 @@ public static class Program
     [STAThread]
     public static int Main(string[] args)
     {
+        bool isConnection = Array.Exists(args, LocalAgentStartup.IsConnectionArgument);
+        LocalAgentConnectionRequest? connection = null;
+        if (isConnection && (args.Length != 1 || !LocalAgentStartup.TryParseConnectionRequest(args[0], out connection))) return 1;
+
         // Velopack handles install/update lifecycle arguments before app initialization.
         VelopackApp.Build().SetAutoApplyOnStartup(false)
             .OnAfterInstallFastCallback(_ => LocalAgentStartup.RegisterProtocol())
@@ -22,13 +26,13 @@ public static class Program
         if (Array.IndexOf(args, "--local-bridge") >= 0) return RunHeadless(agent: false);
 
         NativeMethods.SetProcessDpiAwarenessContext(new IntPtr(-4));
-        if (LocalAgentStartup.IsConnectionRequest(args))
+        if (isConnection)
         {
             using var enrollment = new Mutex(true, @"Local\MoaAgentEnrollment", out bool firstEnrollment);
             if (firstEnrollment)
             {
                 _ = new Application();
-                LocalAgentLinkWindow.Open();
+                LocalAgentLinkWindow.Open(connection);
             }
             return 0;
         }
