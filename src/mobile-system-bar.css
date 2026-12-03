@@ -1,26 +1,43 @@
 :root[data-moa-mobile-standalone] {
+  --moa-system-top-inset: env(safe-area-inset-top, 0px);
   --moa-system-bottom-inset: env(safe-area-inset-bottom, 0px);
 }
 
+:root[data-moa-mobile-standalone]::before,
 :root[data-moa-mobile-standalone]::after {
   position: fixed;
   z-index: 160;
   right: 0;
-  bottom: 0;
   left: 0;
-  height: var(--moa-system-bottom-inset);
-  background: var(--accent);
+  background: var(--page);
   pointer-events: none;
   content: '';
 }
 
+:root[data-moa-mobile-standalone]::before {
+  top: 0;
+  height: var(--moa-system-top-inset);
+}
+
+:root[data-moa-mobile-standalone]::after {
+  bottom: 0;
+  height: var(--moa-system-bottom-inset);
+}
+
 @media (max-width: 760px) {
+  :root[data-moa-mobile-standalone] .topbar {
+    height: calc(60px + var(--moa-system-top-inset));
+    padding-top: var(--moa-system-top-inset);
+    background: var(--page);
+  }
+
   :root[data-moa-mobile-standalone] :is(.settings-backdrop, .share-backdrop) {
+    padding-top: max(15px, var(--moa-system-top-inset));
     padding-bottom: max(15px, var(--moa-system-bottom-inset));
   }
 
   :root[data-moa-mobile-standalone] :is(.settings-backdrop, .share-backdrop) .settings-dialog {
-    max-height: calc(100dvh - 15px - max(15px, var(--moa-system-bottom-inset)));
+    max-height: calc(100dvh - max(15px, var(--moa-system-top-inset)) - max(15px, var(--moa-system-bottom-inset)));
   }
 
   :root[data-moa-mobile-standalone] .sidebar {
@@ -32,6 +49,7 @@
   }
 
   :root[data-moa-mobile-standalone] .lightbox {
+    padding-top: max(25px, var(--moa-system-top-inset));
     padding-bottom: max(25px, var(--moa-system-bottom-inset));
   }
 }

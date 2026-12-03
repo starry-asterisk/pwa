@@ -357,7 +357,7 @@ test('shows the current version and remembers the chosen desktop note opening si
 
 test('keeps the chosen theme and accent after reload and follows the system setting', async ({ page }) => {
   const root = page.locator('html')
-  const themeMeta = page.locator('meta[name="theme-color"]')
+  const themeMeta = page.locator('meta[data-moa-theme-color]')
   await page.emulateMedia({ colorScheme: 'dark' })
   await expect(root).toHaveAttribute('data-moa-theme', 'dark')
   await expect(themeMeta).toHaveAttribute('content', '#1c202b')
@@ -389,7 +389,7 @@ test('keeps the chosen theme and accent after reload and follows the system sett
   await expect(themeMeta).toHaveAttribute('content', await accent())
 })
 
-test('keeps the installed phone frame and in-app icons in sync with the selected accent', async ({ page }) => {
+test('matches the installed phone frame to its theme and keeps in-app icons on the selected accent', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 })
   await page.emulateMedia({ colorScheme: 'dark', reducedMotion: 'reduce' })
   await page.addInitScript(() => {
@@ -403,10 +403,10 @@ test('keeps the installed phone frame and in-app icons in sync with the selected
   await page.reload()
 
   const root = page.locator('html[data-moa-mobile-standalone]')
-  const themeMeta = page.locator('meta[name="theme-color"]')
+  const themeMeta = page.locator('meta[data-moa-theme-color]')
   const openSettings = page.getByRole('button', { name: '설정 열기', exact: true })
   const settings = page.getByRole('dialog', { name: '설정', exact: true })
-  async function expectAccentColors() {
+  async function readFrameColors() {
     const colors = await root.evaluate(element => {
       const probe = document.createElement('span')
       document.body.append(probe)
@@ -415,10 +415,13 @@ test('keeps the installed phone frame and in-app icons in sync with the selected
         return getComputedStyle(probe).color
       }
       const bottom = getComputedStyle(element, '::after')
+      const top = getComputedStyle(element, '::before')
       const result = {
         accent: getComputedStyle(element).getPropertyValue('--accent').trim(),
         bottomColor: bottom.backgroundColor,
-        expectedBottomColor: resolveColor('--accent'),
+        topColor: top.backgroundColor,
+        pageColor: resolveColor('--page'),
+        themeColor: getComputedStyle(element).getPropertyValue('--page').trim(),
         bottomPosition: bottom.position,
         bottomPointerEvents: bottom.pointerEvents,
         settingsColor: getComputedStyle(document.querySelector('.topbar-actions > .icon-button > svg')!).color,
@@ -429,8 +432,9 @@ test('keeps the installed phone frame and in-app icons in sync with the selected
       probe.remove()
       return result
     })
-    await expect(themeMeta).toHaveAttribute('content', colors.accent)
-    expect(colors.bottomColor).toBe(colors.expectedBottomColor)
+    await expect(themeMeta).toHaveAttribute('content', colors.themeColor)
+    expect(colors.topColor).toBe(colors.pageColor)
+    expect(colors.bottomColor).toBe(colors.pageColor)
     expect(colors.bottomPosition).toBe('fixed')
     expect(colors.bottomPointerEvents).toBe('none')
     expect(colors.settingsColor).toBe(colors.expectedSettingsColor)
@@ -439,31 +443,42 @@ test('keeps the installed phone frame and in-app icons in sync with the selected
   }
 
   await expect(root).toHaveAttribute('data-moa-theme', 'dark')
-  await root.evaluate(element => element.style.setProperty('--moa-system-bottom-inset', '34px'))
+  await root.evaluate(element => {
+    element.style.setProperty('--moa-system-top-inset', '24px')
+    element.style.setProperty('--moa-system-bottom-inset', '34px')
+  })
+  await expect.poll(() => root.evaluate(element => getComputedStyle(element, '::before').height)).toBe('24px')
+  await expect(page.locator('.topbar')).toHaveCSS('padding-top', '24px')
+  await expect(themeMeta).toHaveAttribute('media', 'not all')
+  await expect(page.locator('meta[name="theme-color"][media="(prefers-color-scheme: dark)"]')).toHaveAttribute('content', '#141720')
   await expect.poll(() => root.evaluate(element => getComputedStyle(element, '::after').height)).toBe('34px')
-  const original = await expectAccentColors()
+  const original = await readFrameColors()
 
   await openSettings.click()
   await expect(page.locator('.settings-backdrop')).toHaveCSS('padding-bottom', '34px')
   await settings.getByRole('radio', { name: '파랑', exact: true }).check()
   await expect(root).toHaveAttribute('data-moa-accent', 'blue')
-  const dark = await expectAccentColors()
+  const dark = await readFrameColors()
   expect(dark.accent).not.toBe(original.accent)
+  expect(dark.bottomColor).toBe(original.bottomColor)
   expect(dark.settingsColor).not.toBe(original.settingsColor)
   expect(dark.markColor).not.toBe(original.markColor)
 
   await settings.getByRole('radio', { name: '라이트', exact: true }).check()
   await expect(root).toHaveAttribute('data-moa-theme', 'light')
-  expect((await expectAccentColors()).accent).toBe(dark.accent)
+  const light = await readFrameColors()
+  expect(light.accent).toBe(dark.accent)
+  expect(light.bottomColor).not.toBe(dark.bottomColor)
+  await expect(themeMeta).not.toHaveAttribute('media', 'not all')
   await page.reload()
   await expect(root).toHaveAttribute('data-moa-theme', 'light')
   await expect(root).toHaveAttribute('data-moa-accent', 'blue')
-  expect((await expectAccentColors()).accent).toBe(dark.accent)
+  expect((await readFrameColors()).accent).toBe(dark.accent)
 
   const manifestResponse = await page.request.get('./manifest.webmanifest')
   expect(manifestResponse.ok()).toBe(true)
   expect(await manifestResponse.json()).toMatchObject({
-    display: 'standalone', theme_color: '#7161e8',
+    display: 'standalone', theme_color: '#f7f8fc', background_color: '#f7f8fc',
     icons: [{ src: 'icon-192.png' }, { src: 'icon-512.png' }, { src: 'icon-maskable.png', purpose: 'maskable' }],
   })
   await expect(page.locator('link[rel="apple-touch-icon"]')).toHaveAttribute('href', /apple-touch-icon\.png$/)
@@ -481,24 +496,30 @@ test('updates Android installation colors at the existing manifest URL and offer
   const manifestUrl = await page.locator('link[rel="manifest"]').evaluate((element: HTMLLinkElement) => element.href)
   const base = await (await page.request.get(manifestUrl)).json()
   const readManifest = () => page.evaluate(async url => (await fetch(url)).json(), manifestUrl)
-  const readColor = async () => (await readManifest()).theme_color
   const openSettings = page.getByRole('button', { name: '설정 열기', exact: true })
   const settings = page.getByRole('dialog', { name: '설정', exact: true })
   const icon = settings.getByRole('checkbox', { name: '실행 아이콘에도 포인트 색상 적용', exact: true })
   await openSettings.click()
   await expect(icon).not.toBeChecked()
 
-  await settings.getByRole('radio', { name: '검정', exact: true }).check()
-  await expect.poll(readColor).toBe('#272727')
-  expect(await readManifest()).toEqual({ ...base, theme_color: '#272727' })
-  await settings.getByRole('radio', { name: '회색', exact: true }).check()
-  await expect.poll(readColor).toBe('#666666')
-  await settings.getByRole('radio', { name: '흰색', exact: true }).check()
-  await expect.poll(readColor).toBe('#f7f7f7')
+  const darkManifest = { ...base, theme_color: '#141720', background_color: '#141720' }
+  await expect.poll(readManifest).toEqual(darkManifest)
+  for (const accent of ['검정', '회색', '흰색']) {
+    await settings.getByRole('radio', { name: accent, exact: true }).check()
+    expect(await readManifest()).toEqual(darkManifest)
+  }
+  await settings.getByRole('radio', { name: '라이트', exact: true }).check()
+  await expect.poll(readManifest).toEqual(base)
+  await settings.getByRole('radio', { name: '시스템 설정', exact: true }).check()
+  await expect.poll(readManifest).toEqual(darkManifest)
+  await page.emulateMedia({ colorScheme: 'light' })
+  await expect.poll(readManifest).toEqual(base)
+  await page.emulateMedia({ colorScheme: 'dark' })
+  await expect.poll(readManifest).toEqual(darkManifest)
 
   await icon.check()
   const icons = base.icons.map((item: { src: string }) => ({ ...item, src: `icons/accents/white/${item.src}` }))
-  const expected = { ...base, theme_color: '#f7f7f7', icons }
+  const expected = { ...darkManifest, icons }
   await expect.poll(readManifest).toEqual(expected)
   const asset = await page.request.get(new URL(icons[0].src, manifestUrl).href)
   expect(asset.ok()).toBe(true)
@@ -516,7 +537,46 @@ test('updates Android installation colors at the existing manifest URL and offer
   await context.setOffline(true)
   expect(await readManifest()).toEqual(expected)
   await icon.uncheck()
-  await expect.poll(readManifest).toEqual({ ...base, theme_color: '#f7f7f7' })
+  await expect.poll(readManifest).toEqual(darkManifest)
+})
+
+test('offers Windows Chrome accent launch icons while preserving the installed manifest theme and identity', async ({ page, context }) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, 'userAgent', { get: () => 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36' })
+  })
+  await page.reload()
+  await page.waitForFunction(() => Boolean(navigator.serviceWorker.controller))
+
+  const manifestUrl = await page.locator('link[rel="manifest"]').evaluate((element: HTMLLinkElement) => element.href)
+  const base = await (await page.request.get(manifestUrl)).json()
+  const readManifest = () => page.evaluate(async url => (await fetch(url)).json(), manifestUrl)
+  const openSettings = page.getByRole('button', { name: '설정 열기', exact: true })
+  const settings = page.getByRole('dialog', { name: '설정', exact: true })
+  const icon = settings.getByRole('checkbox', { name: '실행 아이콘에도 포인트 색상 적용', exact: true })
+  await openSettings.click()
+  await expect(icon).not.toBeChecked()
+  await expect(icon).toHaveAccessibleDescription(/앱 업데이트 검토/)
+  await settings.getByRole('radio', { name: '파랑', exact: true }).check()
+  expect(await readManifest()).toEqual(base)
+
+  const withIcons = (accent: string) => ({
+    ...base,
+    icons: base.icons.map((item: { src: string }) => ({ ...item, src: "icons/accents/" + accent + "/" + item.src })),
+  })
+  await icon.check()
+  await expect.poll(readManifest).toEqual(withIcons('blue'))
+  await settings.getByRole('radio', { name: '장미', exact: true }).check()
+  await expect.poll(readManifest).toEqual(withIcons('rose'))
+
+  await page.reload()
+  const cdp = await context.newCDPSession(page)
+  const browserManifest = await cdp.send('Page.getAppManifest')
+  expect(browserManifest.url).toBe(manifestUrl)
+  expect(JSON.parse(browserManifest.data!)).toEqual(withIcons('rose'))
+  await openSettings.click()
+  await expect(icon).toBeChecked()
+  await icon.uncheck()
+  await expect.poll(readManifest).toEqual(base)
 })
 
 test('links the browser after Windows approves a matching request without asking for a code', async ({ page }) => {

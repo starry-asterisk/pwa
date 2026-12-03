@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process'
 import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
 import { VitePWA } from 'vite-plugin-pwa'
+import { themeBackgrounds } from './src/lib/theme-colors.ts'
 
 function buildRevision(): string {
   const shaPattern = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i
@@ -28,7 +29,7 @@ export default defineConfig({
       id: base, name: '모아 · 나의 작은 기록함', short_name: '모아',
       description: '메모와 이미지를 담아 두고, 내 기기에서 이어 쓰는 개인 기록함',
       lang: 'ko', start_url: base, scope: base,
-      display: 'standalone', background_color: '#f7f8fc', theme_color: '#7161e8',
+      display: 'standalone', background_color: themeBackgrounds.light, theme_color: themeBackgrounds.light,
       launch_handler: { client_mode: 'focus-existing' },
       icons: [
         { src: 'icon-192.png', sizes: '192x192', type: 'image/png', purpose: 'any' },

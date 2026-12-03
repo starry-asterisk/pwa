@@ -4,7 +4,9 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <meta name="color-scheme" content="light dark" />
-    <meta name="theme-color" content="#7161e8" />
+    <meta name="theme-color" content="#f7f8fc" media="not all" data-moa-theme-color />
+    <meta name="theme-color" content="#f7f8fc" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#141720" media="(prefers-color-scheme: dark)" />
     <script>
       try {
         const mode = JSON.parse(localStorage.getItem('moa-appearance'))?.mode
@@ -13,6 +15,11 @@
         const root = document.documentElement
         root.dataset.moaTheme = theme
         root.style.colorScheme = theme
+        if ((mode === 'light' || mode === 'dark') && /Android|iPhone|iPad|iPod/i.test(navigator.userAgent)) {
+          const override = document.querySelector('[data-moa-theme-color]')
+          override.content = mode === 'dark' ? '#141720' : '#f7f8fc'
+          override.removeAttribute('media')
+        }
       } catch {}
     </script>
     <meta name="description" content="메모와 이미지를 담아 두고, 내 기기에서 이어 쓰는 개인 기록함. 오프라인에서도 모아두세요." />

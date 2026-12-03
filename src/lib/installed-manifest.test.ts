@@ -7,7 +7,7 @@ const manifest = {
   scope: '/pwa/',
   start_url: '/pwa/',
   display: 'standalone',
-  theme_color: '#7161e8',
+  theme_color: '#f7f8fc',
   background_color: '#f7f8fc',
   icons: [
     { src: 'icon-192.png', sizes: '192x192', type: 'image/png', purpose: 'any' },
@@ -26,10 +26,11 @@ function baseManifest() {
 
 describe('installed manifest requests', () => {
   it('updates the theme and opt-in icon URLs without changing the app identity or capabilities', async () => {
-    const response = await installedManifestResponse(baseManifest(), { accent: 'blue', colorIcon: true })
+    const response = await installedManifestResponse(baseManifest(), { accent: 'blue', colorIcon: true, theme: 'dark' })
     expect(await response.json()).toEqual({
       ...manifest,
-      theme_color: '#3168b7',
+      theme_color: '#141720',
+      background_color: '#141720',
       icons: [
         { ...manifest.icons[0], src: 'icons/accents/blue/icon-192.png' },
         { ...manifest.icons[1], src: 'icons/accents/blue/icon-512.png' },
@@ -43,13 +44,16 @@ describe('installed manifest requests', () => {
     expect(response.headers.has('ETag')).toBe(false)
   })
 
-  it('uses each selected theme with shared unmodified base content and restores default icon paths', async () => {
+  it('keeps launcher accents independent of the frame and restores default icon paths', async () => {
     const base = baseManifest()
     const blue = await installedManifestResponse(base, { accent: 'blue', colorIcon: true })
-    expect((await blue.json()).theme_color).toBe('#3168b7')
-    const white = await installedManifestResponse(base, { accent: 'white', colorIcon: false })
-    expect(await white.json()).toEqual({ ...manifest, theme_color: '#f7f7f7' })
-    const defaultTheme = await installedManifestResponse(base, { accent: 'purple', colorIcon: true })
+    expect(await blue.json()).toMatchObject({
+      theme_color: '#f7f8fc', background_color: '#f7f8fc',
+      icons: [{ src: 'icons/accents/blue/icon-192.png' }, { src: 'icons/accents/blue/icon-512.png' }, { src: 'icons/accents/blue/icon-maskable.png' }, manifest.icons[3]],
+    })
+    const white = await installedManifestResponse(base, { accent: 'white', colorIcon: false, theme: 'dark' })
+    expect(await white.json()).toEqual({ ...manifest, theme_color: '#141720', background_color: '#141720' })
+    const defaultTheme = await installedManifestResponse(base, { accent: 'purple', colorIcon: true, theme: 'light' })
     expect(await defaultTheme.json()).toEqual(manifest)
     expect(await base.json()).toEqual(manifest)
   })

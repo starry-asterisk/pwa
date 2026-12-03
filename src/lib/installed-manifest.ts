@@ -1,8 +1,10 @@
 import { accentColors, defaultAccentId } from './accent-colors'
+import { themeBackgrounds } from './theme-colors'
 
 interface InstalledManifestPreference {
   accent: unknown
   colorIcon: unknown
+  theme?: unknown
 }
 
 const moaIcons = new Set(['icon-192.png', 'icon-512.png', 'icon-maskable.png'])
@@ -18,8 +20,12 @@ export async function installedManifestResponse(base: Response, appearance?: Ins
 
   // Keep the static manifest's application ID, URLs and capabilities intact.
   const accent = accentColors.find(color => color.id === appearance?.accent)
+  const theme = appearance?.theme
+  if (theme === 'light' || theme === 'dark') {
+    manifest.theme_color = themeBackgrounds[theme]
+    manifest.background_color = themeBackgrounds[theme]
+  }
   if (accent) {
-    manifest.theme_color = accent.color
     if (appearance?.colorIcon === true && accent.id !== defaultAccentId && Array.isArray(manifest.icons)) {
       manifest.icons = manifest.icons.map((icon: unknown) => {
         if (!isObject(icon) || typeof icon.src !== 'string' || !moaIcons.has(icon.src)) return icon

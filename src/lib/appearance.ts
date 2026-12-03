@@ -1,4 +1,5 @@
 import { accentColors, defaultAccentId, type AccentId } from './accent-colors'
+import { themeBackgrounds, type ResolvedTheme } from './theme-colors'
 
 export { accentColors } from './accent-colors'
 
@@ -35,8 +36,12 @@ function storedAppearance(): Appearance {
 
 let appearance = storedAppearance()
 
+export function getResolvedTheme(): ResolvedTheme {
+  return appearance.mode === 'system' ? (systemTheme?.matches ? 'dark' : 'light') : appearance.mode
+}
+
 function applyAppearance() {
-  const theme = appearance.mode === 'system' ? (systemTheme?.matches ? 'dark' : 'light') : appearance.mode
+  const theme = getResolvedTheme()
   const accent = accentColors.find(option => option.id === appearance.accent) ?? accentColors[0]
   const root = document.documentElement
   root.dataset.moaTheme = theme
@@ -45,8 +50,13 @@ function applyAppearance() {
   root.toggleAttribute('data-moa-mobile-standalone', mobileApp)
   root.style.removeProperty('color-scheme')
   root.style.setProperty('--accent', accent.color)
-  const browserTheme = mobileApp || theme === 'light' ? accent.color : '#1c202b'
-  document.querySelector<HTMLMetaElement>('meta[name="theme-color"]')?.setAttribute('content', browserTheme)
+  const isMobile = mobileApp || /Android|iPhone|iPad|iPod/i.test(navigator.userAgent)
+  const themeOverride = document.querySelector<HTMLMetaElement>('[data-moa-theme-color]')
+  if (themeOverride) {
+    themeOverride.content = isMobile ? themeBackgrounds[theme] : theme === 'light' ? accent.color : '#1c202b'
+    if (isMobile && appearance.mode === 'system') themeOverride.media = 'not all'
+    else themeOverride.removeAttribute('media')
+  }
 }
 
 function notifyAppearance() {
@@ -58,7 +68,7 @@ export function initializeAppearance() {
   systemTheme = window.matchMedia?.('(prefers-color-scheme: dark)')
   mobileStandalone = window.matchMedia?.('(display-mode: standalone) and (pointer: coarse)')
   applyAppearance()
-  systemTheme?.addEventListener('change', applyAppearance)
+  systemTheme?.addEventListener('change', notifyAppearance)
   mobileStandalone?.addEventListener('change', applyAppearance)
   window.addEventListener('storage', event => {
     if (event.key !== storageKey && event.key !== null) return
