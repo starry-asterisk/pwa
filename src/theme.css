@@ -7,7 +7,6 @@
   --ink: #292d3d;
   --text: #46536d;
   --muted: #697286;
-  --icon: #707b91;
   --icon-quiet: #8995ac;
   --line: #e5e8f1;
   --line-strong: #d8dfeb;
@@ -44,7 +43,6 @@
   --ink: #f0f2fa;
   --text: #d1d8ea;
   --muted: #a9b3c9;
-  --icon: #a1adc5;
   --icon-quiet: #8d9ab3;
   --line: #343d50;
   --line-strong: #505c72;
@@ -121,6 +119,10 @@
 
 .theme-mode-option:hover > span {
   background: var(--surface-muted);
+}
+
+.theme-mode-option > span > svg {
+  color: var(--accent-ink);
 }
 
 .theme-mode-option > input:checked + span {

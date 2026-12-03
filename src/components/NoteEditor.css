@@ -65,6 +65,10 @@
   text-align: right;
 }
 
+.editor-note-neighbor:not(:disabled) > svg {
+  color: var(--accent-ink);
+}
+
 .editor-note-neighbor:not(:disabled):hover {
   background: var(--surface-inset);
   color: var(--accent-ink);

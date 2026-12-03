@@ -357,8 +357,11 @@ test('shows the current version and remembers the chosen desktop note opening si
 
 test('keeps the chosen theme and accent after reload and follows the system setting', async ({ page }) => {
   const root = page.locator('html')
+  const themeMeta = page.locator('meta[name="theme-color"]')
   await page.emulateMedia({ colorScheme: 'dark' })
   await expect(root).toHaveAttribute('data-moa-theme', 'dark')
+  await expect(themeMeta).toHaveAttribute('content', '#1c202b')
+  await expect(page.locator('html[data-moa-mobile-standalone]')).toHaveCount(0)
   await page.emulateMedia({ colorScheme: 'light' })
   await expect(root).toHaveAttribute('data-moa-theme', 'light')
   const accent = () => root.evaluate(element => getComputedStyle(element).getPropertyValue('--accent').trim())
@@ -372,6 +375,7 @@ test('keeps the chosen theme and accent after reload and follows the system sett
   await expect(root).toHaveAttribute('data-moa-theme', 'dark')
   await expect(root).toHaveAttribute('data-moa-accent', 'blue')
   await expect.poll(accent).not.toBe(purple)
+  await expect(themeMeta).toHaveAttribute('content', '#1c202b')
   await settings.getByRole('button', { name: '설정 닫기', exact: true }).click()
   await page.reload()
   await expect(openSettings).toBeVisible()
@@ -382,6 +386,87 @@ test('keeps the chosen theme and accent after reload and follows the system sett
   await settings.getByRole('radio', { name: '시스템 설정', exact: true }).check()
   await expect(root).toHaveAttribute('data-moa-theme', 'light')
   await expect(root).toHaveAttribute('data-moa-accent', 'blue')
+  await expect(themeMeta).toHaveAttribute('content', await accent())
+})
+
+test('keeps the installed phone frame and in-app icons in sync with the selected accent', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.emulateMedia({ colorScheme: 'dark', reducedMotion: 'reduce' })
+  await page.addInitScript(() => {
+    const original = window.matchMedia.bind(window)
+    window.matchMedia = query => {
+      const result = original(query)
+      if (query === '(display-mode: standalone) and (pointer: coarse)') Object.defineProperty(result, 'matches', { value: true })
+      return result
+    }
+  })
+  await page.reload()
+
+  const root = page.locator('html[data-moa-mobile-standalone]')
+  const themeMeta = page.locator('meta[name="theme-color"]')
+  const openSettings = page.getByRole('button', { name: '설정 열기', exact: true })
+  const settings = page.getByRole('dialog', { name: '설정', exact: true })
+  async function expectAccentColors() {
+    const colors = await root.evaluate(element => {
+      const probe = document.createElement('span')
+      document.body.append(probe)
+      const resolveColor = (cssVar: string) => {
+        probe.style.color = `var(${cssVar})`
+        return getComputedStyle(probe).color
+      }
+      const bottom = getComputedStyle(element, '::after')
+      const result = {
+        accent: getComputedStyle(element).getPropertyValue('--accent').trim(),
+        bottomColor: bottom.backgroundColor,
+        expectedBottomColor: resolveColor('--accent'),
+        bottomPosition: bottom.position,
+        bottomPointerEvents: bottom.pointerEvents,
+        settingsColor: getComputedStyle(document.querySelector('.topbar-actions > .icon-button > svg')!).color,
+        expectedSettingsColor: resolveColor('--accent-ink'),
+        markColor: getComputedStyle(document.querySelector('.brand-mark > span:first-child')!).backgroundColor,
+        expectedMarkColor: resolveColor('--accent-aside'),
+      }
+      probe.remove()
+      return result
+    })
+    await expect(themeMeta).toHaveAttribute('content', colors.accent)
+    expect(colors.bottomColor).toBe(colors.expectedBottomColor)
+    expect(colors.bottomPosition).toBe('fixed')
+    expect(colors.bottomPointerEvents).toBe('none')
+    expect(colors.settingsColor).toBe(colors.expectedSettingsColor)
+    expect(colors.markColor).toBe(colors.expectedMarkColor)
+    return colors
+  }
+
+  await expect(root).toHaveAttribute('data-moa-theme', 'dark')
+  await root.evaluate(element => element.style.setProperty('--moa-system-bottom-inset', '34px'))
+  await expect.poll(() => root.evaluate(element => getComputedStyle(element, '::after').height)).toBe('34px')
+  const original = await expectAccentColors()
+
+  await openSettings.click()
+  await expect(page.locator('.settings-backdrop')).toHaveCSS('padding-bottom', '34px')
+  await settings.getByRole('radio', { name: '파랑', exact: true }).check()
+  await expect(root).toHaveAttribute('data-moa-accent', 'blue')
+  const dark = await expectAccentColors()
+  expect(dark.accent).not.toBe(original.accent)
+  expect(dark.settingsColor).not.toBe(original.settingsColor)
+  expect(dark.markColor).not.toBe(original.markColor)
+
+  await settings.getByRole('radio', { name: '라이트', exact: true }).check()
+  await expect(root).toHaveAttribute('data-moa-theme', 'light')
+  expect((await expectAccentColors()).accent).toBe(dark.accent)
+  await page.reload()
+  await expect(root).toHaveAttribute('data-moa-theme', 'light')
+  await expect(root).toHaveAttribute('data-moa-accent', 'blue')
+  expect((await expectAccentColors()).accent).toBe(dark.accent)
+
+  const manifestResponse = await page.request.get('./manifest.webmanifest')
+  expect(manifestResponse.ok()).toBe(true)
+  expect(await manifestResponse.json()).toMatchObject({
+    display: 'standalone', theme_color: '#7161e8',
+    icons: [{ src: 'icon-192.png' }, { src: 'icon-512.png' }, { src: 'icon-maskable.png', purpose: 'maskable' }],
+  })
+  await expect(page.locator('link[rel="apple-touch-icon"]')).toHaveAttribute('href', /apple-touch-icon\.png$/)
 })
 
 test('links the browser after Windows approves a matching request without asking for a code', async ({ page }) => {

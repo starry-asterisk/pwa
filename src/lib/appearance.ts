@@ -21,6 +21,7 @@ const storageKey = 'moa-appearance'
 const defaults: Appearance = { mode: 'system', accent: 'purple' }
 const subscribers = new Set<() => void>()
 let systemTheme: MediaQueryList | undefined
+let mobileStandalone: MediaQueryList | undefined
 
 function storedAppearance(): Appearance {
   try {
@@ -42,9 +43,12 @@ function applyAppearance() {
   const root = document.documentElement
   root.dataset.moaTheme = theme
   root.dataset.moaAccent = accent.id
+  const mobileApp = mobileStandalone?.matches || (navigator as Navigator & { standalone?: boolean }).standalone === true
+  root.toggleAttribute('data-moa-mobile-standalone', mobileApp)
   root.style.removeProperty('color-scheme')
   root.style.setProperty('--accent', accent.color)
-  document.querySelector<HTMLMetaElement>('meta[name="theme-color"]')?.setAttribute('content', theme === 'dark' ? '#1c202b' : accent.color)
+  const browserTheme = mobileApp || theme === 'light' ? accent.color : '#1c202b'
+  document.querySelector<HTMLMetaElement>('meta[name="theme-color"]')?.setAttribute('content', browserTheme)
 }
 
 function notifyAppearance() {
@@ -54,8 +58,10 @@ function notifyAppearance() {
 
 export function initializeAppearance() {
   systemTheme = window.matchMedia?.('(prefers-color-scheme: dark)')
+  mobileStandalone = window.matchMedia?.('(display-mode: standalone) and (pointer: coarse)')
   applyAppearance()
   systemTheme?.addEventListener('change', applyAppearance)
+  mobileStandalone?.addEventListener('change', applyAppearance)
   window.addEventListener('storage', event => {
     if (event.key !== storageKey && event.key !== null) return
     appearance = storedAppearance()

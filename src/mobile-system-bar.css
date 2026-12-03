@@ -1,0 +1,37 @@
+:root[data-moa-mobile-standalone] {
+  --moa-system-bottom-inset: env(safe-area-inset-bottom, 0px);
+}
+
+:root[data-moa-mobile-standalone]::after {
+  position: fixed;
+  z-index: 160;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  height: var(--moa-system-bottom-inset);
+  background: var(--accent);
+  pointer-events: none;
+  content: '';
+}
+
+@media (max-width: 760px) {
+  :root[data-moa-mobile-standalone] :is(.settings-backdrop, .share-backdrop) {
+    padding-bottom: max(15px, var(--moa-system-bottom-inset));
+  }
+
+  :root[data-moa-mobile-standalone] :is(.settings-backdrop, .share-backdrop) .settings-dialog {
+    max-height: calc(100dvh - 15px - max(15px, var(--moa-system-bottom-inset)));
+  }
+
+  :root[data-moa-mobile-standalone] .sidebar {
+    padding-bottom: max(16px, var(--moa-system-bottom-inset));
+  }
+
+  :root[data-moa-mobile-standalone] .editor-dialog:not(:has(> .editor-footer, > .editor-note-navigation)) .editor-scroll {
+    padding-bottom: max(28px, var(--moa-system-bottom-inset));
+  }
+
+  :root[data-moa-mobile-standalone] .lightbox {
+    padding-bottom: max(25px, var(--moa-system-bottom-inset));
+  }
+}
