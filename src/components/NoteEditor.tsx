@@ -1,6 +1,6 @@
 import { useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type MouseEvent, type Ref } from 'react'
 import { useLiveQuery } from 'dexie-react-hooks'
-import { Check, ChevronDown, Download, Eye, ImagePlus, LoaderCircle, Maximize2, Minimize2, Pencil, Pin, RotateCcw, Share2, Trash2, X } from 'lucide-react'
+import { Check, ChevronDown, ChevronLeft, ChevronRight, Download, Eye, ImagePlus, LoaderCircle, Maximize2, Minimize2, Pencil, Pin, RotateCcw, Share2, Trash2, X } from 'lucide-react'
 import { attachFiles, db, formatBytes, removeAttachment, updateNote } from '../lib/db'
 import { downloadBlob, downloadImageAsPng, optimizeImage } from '../lib/media'
 import { DraftSaveQueue } from '../lib/editor-save'
@@ -13,10 +13,13 @@ import './NoteEditor.css'
 
 export type NoteEditorMode = 'read' | 'edit'
 export type NoteEditorHandle = { requestClose: () => void | Promise<void>; flushDraft: () => Promise<void> }
+interface NoteNeighbor { id: string; title: string }
 interface Props {
   note: Note
   initialMode?: NoteEditorMode
   initialSize: NoteOpenSize
+  noteNavigation?: { previous: NoteNeighbor | null; next: NoteNeighbor | null }
+  onOpenNeighbor: (id: string, size: NoteOpenSize) => Promise<void>
   linkableNotes: readonly LinkableNote[]
   onOpenLinkedNote: (id: string) => Promise<void>
   onClose: (tagValue?: string) => void
@@ -25,7 +28,7 @@ interface Props {
   notify: (message: string) => void
   ref?: Ref<NoteEditorHandle>
 }
-export default function NoteEditor({ note, initialMode = 'read', initialSize, linkableNotes, onOpenLinkedNote, onClose, onPurge, purgeDialogOpen, notify, ref }: Props) {
+export default function NoteEditor({ note, initialMode = 'read', initialSize, noteNavigation, onOpenNeighbor, linkableNotes, onOpenLinkedNote, onClose, onPurge, purgeDialogOpen, notify, ref }: Props) {
   // App supplies the initial snapshot after waiting for active synchronization.
   // Only metadata follows IndexedDB changes; the user's draft remains local here.
   const liveNote = useLiveQuery(async () => (await db.notes.get(note.id)) ?? null, [note.id], note)
@@ -128,11 +131,11 @@ export default function NoteEditor({ note, initialMode = 'read', initialSize, li
       || event.target.closest('.editor-images, a, button, input, textarea, select, summary, [contenteditable]')) return
     edit(event.target.closest('.editor-read-title') ? 'title' : 'body')
   }
-  async function followNoteLink(id: string) {
+  async function openFromReader(action: () => Promise<void>) {
     if (processingRef.current || closingRef.current || shareTarget || lightbox || purgeDialogOpen) return
     closingRef.current = true
     setClosing(true)
-    try { await onOpenLinkedNote(id) } finally {
+    try { await action() } finally {
       closingRef.current = false
       if (mounted.current) setClosing(false)
     }
@@ -207,6 +210,8 @@ export default function NoteEditor({ note, initialMode = 'read', initialSize, li
     finally { closingRef.current = false; if (mounted.current) setClosing(false) }
   }
   const expandLabel = expanded ? '메모 화면 원래 크기로' : '메모 화면 최대화'
+  const readerNavigation = !isEditing ? noteNavigation : undefined
+  const navigationBlocked = closing || processing || Boolean(shareTarget || lightbox) || purgeDialogOpen
   return <div className={`modal-backdrop editor-backdrop${expanded ? ' editor-expanded' : ''}`} onMouseDown={event => { if (event.target === event.currentTarget) void close() }}>
     <section
       ref={dialogRef}
@@ -253,7 +258,7 @@ export default function NoteEditor({ note, initialMode = 'read', initialSize, li
         <div className="editor-date">{new Intl.DateTimeFormat('ko', { year: 'numeric', month: 'long', day: 'numeric', weekday: 'short' }).format(new Date(note.createdAt))}<span>·</span>나만의 메모</div>
         {isEditing
           ? <MarkdownComposer textareaRef={bodyRef} value={body} disabled={closing} linkableNotes={linkableNotes} onChange={value => { setBody(value); changed({ body: value }) }} />
-          : <div className="editor-preview editor-read-body">{body.trim() ? <Markdown text={body} onOpenLinkedNote={followNoteLink} /> : !currentNote.attachments.length && <p className="muted">아직 적어둔 내용이 없어요.</p>}</div>}
+          : <div className="editor-preview editor-read-body">{body.trim() ? <Markdown text={body} onOpenLinkedNote={id => openFromReader(() => onOpenLinkedNote(id))} /> : !currentNote.attachments.length && <p className="muted">아직 적어둔 내용이 없어요.</p>}</div>}
         {currentNote.attachments.length > 0 && <div className="editor-images">{currentNote.attachments.map(image => <div className={image.mime === 'video/mp4' ? 'editor-image editor-video' : 'editor-image'} key={image.id}>
           {image.mime === 'video/mp4' ? <VideoView video={image} /> : <button className="image-open" aria-label={`${image.name} 크게 보기`} onClick={() => setLightbox(image)}><ImageView image={image} /></button>}
           <div className="image-caption"><span title={image.name}>{image.name}<small>{formatBytes(image.size)} · {image.mime === 'video/mp4' ? 'MP4' : 'WebP'}</small></span>{image.mime === 'image/webp' && <button className="icon-button" title="이미지 공유" aria-label={`${image.name} 공유`} disabled={closing || processing} onClick={() => { void flush().catch(() => {}); setShareTarget({ imageId: image.id }) }}><Share2 size={16} /></button>}<button className="icon-button" title={image.mime === 'video/mp4' ? 'MP4로 다운로드' : 'PNG로 다운로드'} aria-label={`${image.name} ${image.mime === 'video/mp4' ? 'MP4' : 'PNG'}로 다운로드`} onClick={() => void download(image)}><Download size={16} /></button>{isEditing && <button className="icon-button" title="첨부 파일 제거" aria-label={`${image.name} 제거`} disabled={closing || processing} onClick={() => void removeAttachment(note.id, image.id).catch(error => notify(error.message))}><X size={16} /></button>}</div>
@@ -270,7 +275,24 @@ export default function NoteEditor({ note, initialMode = 'read', initialSize, li
           </li>)}
         </ul>}
       </div>
-      {(isEditing || stillImages.length > 0) && <footer className="editor-footer"><span>{isEditing ? '생각은 자유롭게, 저장은 자동으로.' : null}</span><span>이미지는 WebP · 다운로드는 PNG</span></footer>}
+      {(isEditing || stillImages.length > 0) && <footer className={`editor-footer${readerNavigation ? ' editor-footer-with-navigation' : ''}`}><span>{isEditing ? '생각은 자유롭게, 저장은 자동으로.' : null}</span><span>이미지는 WebP · 다운로드는 PNG</span></footer>}
+      {readerNavigation && <nav className="editor-note-navigation" aria-label="메모 탐색">
+        {[
+          { direction: 'previous', label: '이전 메모', neighbor: readerNavigation.previous, Icon: ChevronLeft },
+          { direction: 'next', label: '다음 메모', neighbor: readerNavigation.next, Icon: ChevronRight },
+        ].map(({ direction, label, neighbor, Icon }) => {
+          const buttonLabel = neighbor ? `${label}: ${neighbor.title}` : label
+          return <button key={direction} type="button" className={`editor-note-neighbor ${direction}`} aria-label={buttonLabel}
+            title={neighbor ? buttonLabel : undefined} disabled={navigationBlocked || !neighbor}
+            onClick={() => { if (neighbor) void openFromReader(() => onOpenNeighbor(neighbor.id, expanded ? 'maximized' : 'normal')) }}>
+            <Icon size={18} aria-hidden="true" />
+            <span className="editor-note-neighbor-copy">
+              <span>{label}</span>
+              {neighbor && <strong>{neighbor.title}</strong>}
+            </span>
+          </button>
+        })}
+      </nav>}
       {isEditing && <input ref={inputRef} type="file" accept="image/png,image/jpeg,image/webp" multiple hidden aria-label="이미지 파일 선택" onChange={event => { void addFiles(Array.from(event.target.files || [])); event.target.value = '' }} />}
       {isEditing && dragging && <div className="editor-drag-overlay"><ImagePlus size={40} /><strong>여기에 놓으면 메모에 담겨요</strong></div>}
       {lightbox && <div className="lightbox" role="dialog" aria-modal="true" aria-label="이미지 크게 보기" onClick={() => setLightbox(null)}><button className="lightbox-close icon-button" aria-label="이미지 닫기" onClick={() => setLightbox(null)}><X /></button><ImageView image={lightbox} /><button className="button" onClick={event => { event.stopPropagation(); void download(lightbox) }}><Download size={17} />PNG로 다운로드</button></div>}

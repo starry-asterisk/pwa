@@ -212,6 +212,28 @@ describe('editor and synchronization races', () => {
     expect(noteReader()?.querySelector('[aria-label="메모 내용"]')).toBeNull()
   })
 
+  it('moves between notes in the open trash list without switching to active notes', async () => {
+    const owner = mocks.state.owner.id
+    const recent = await createNote(owner, { title: '최근에 옮긴 메모' })
+    const active = await createNote(owner, { title: '휴지통 밖의 메모' })
+    const earlier = await createNote(owner, { title: '먼저 옮긴 메모' })
+    await db.notes.bulkPut([
+      { ...recent, updatedAt: '2026-11-26T09:00:00Z', deletedAt: '2026-11-26T09:00:00Z', dirty: false },
+      { ...active, updatedAt: '2026-11-25T09:00:00Z', dirty: false },
+      { ...earlier, updatedAt: '2026-11-24T09:00:00Z', deletedAt: '2026-11-24T09:00:00Z', dirty: false },
+    ])
+    await mount()
+    await click('.main-nav .nav-item:last-child')
+    await until(() => container.querySelectorAll('.note-card').length === 2)
+    await click('.note-card[aria-label^="최근에 옮긴 메모"]')
+    await until(() => Boolean(noteReader()))
+    expect(noteReader()?.querySelector<HTMLButtonElement>('button[aria-label="이전 메모"]')?.disabled).toBe(true)
+    await click('.editor-dialog button[aria-label="다음 메모: 먼저 옮긴 메모"]')
+    await until(() => noteReader()?.querySelector('.editor-read-title')?.textContent === '먼저 옮긴 메모')
+    expect(noteReader()?.querySelector<HTMLButtonElement>('button[aria-label="다음 메모"]')?.disabled).toBe(true)
+    expect(noteReader()?.querySelector('button[aria-label="이전 메모: 최근에 옮긴 메모"]')).not.toBeNull()
+  })
+
   it('opens a pushed note after the focus-triggered download has finished', async () => {
     const note = await createNote(mocks.state.owner.id, { title: '알림으로 받은 메모', body: '다른 기기의 새 기록' })
     await db.notes.delete(note.id)

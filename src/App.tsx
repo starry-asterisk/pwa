@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useLiveQuery } from 'dexie-react-hooks'
 import type { Session, SupabaseClient, User } from '@supabase/supabase-js'
 import { Check, CheckCheck, Cloud, CloudOff, Download, FileText, FolderHeart, Hash, Image as ImageIcon, LayoutGrid, ListChecks, LoaderCircle, Menu, Pin, Plus, RefreshCw, Search, Settings2, Sparkles, Trash2, TriangleAlert, Video, WifiOff, X } from 'lucide-react'
@@ -60,6 +60,19 @@ interface EditorOperation {
   ownerId: string | null
   isCurrent: () => boolean
 }
+interface ListScroll { left: number; top: number }
+interface NoteListSnapshot {
+  ids: readonly string[]
+  trash: boolean
+  scroll: ListScroll
+}
+interface EditorState {
+  note: Note
+  initialMode: NoteEditorMode
+  initialSize?: NoteOpenSize
+  token: symbol
+  list?: NoteListSnapshot
+}
 interface NoteSelection {
   scope: string
   ids: Set<string>
@@ -71,13 +84,19 @@ interface PurgeRequest {
   cloud: boolean
 }
 
+function restoreListScroll(position: ListScroll) {
+  if (window.scrollX !== position.left || window.scrollY !== position.top) {
+    window.scrollTo({ ...position, behavior: 'instant' })
+  }
+}
+
 export default function App() {
   const allNotes = useLiveQuery(() => db.notes.orderBy('updatedAt').reverse().toArray(), [], [])
   const images = useLiveQuery(() => db.images.toArray(), [], [])
   const [filter, setFilter] = useState<NoteFilter>('all')
   const [search, setSearch] = useState('')
   const [tag, setTag] = useState<string | null>(null)
-  const [editor, setEditor] = useState<{ note: Note; initialMode: NoteEditorMode; token: symbol } | null>(null)
+  const [editor, setEditor] = useState<EditorState | null>(null)
   const editorId = editor?.note.id ?? null
   const [settingsView, setSettingsView] = useState<'general' | 'desktop-agent' | null>(null)
   const settingsOpen = settingsView !== null
@@ -110,6 +129,7 @@ export default function App() {
   const toastTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const activeSync = useRef<{ promise: Promise<void>; client: SupabaseClient; ownerId: string } | null>(null)
   const editingRef = useRef<symbol | null>(null)
+  const pendingListScroll = useRef<ListScroll | null>(null)
   const noteEditor = useRef<NoteEditorHandle>(null)
   const userRef = useRef<LocalOwner | null>(null)
   const verifiedUserRef = useRef<User | null>(null)
@@ -161,8 +181,9 @@ export default function App() {
   clientRef.current = client
   const desktopAgent = useDesktopAgent({ ownerId, config, client, authenticated, ready: configReady && authReady,
     canRefresh: () => !editingRef.current && !deletingRef.current && !activeSync.current })
-  const closeEditor = useCallback(() => {
+  const closeEditor = useCallback((scroll?: ListScroll) => {
     editingRef.current = null
+    pendingListScroll.current = scroll ?? null
     setEditor(null)
     setPurging(previous => previous?.editorId ? null : previous)
   }, [])
@@ -172,7 +193,7 @@ export default function App() {
   }, [])
   const closeSelectedEditor = useCallback((tagValue?: string) => {
     if (!editor || editingRef.current !== editor.token) return
-    closeEditor()
+    closeEditor(tagValue === undefined ? editor.list?.scroll : { left: 0, top: 0 })
     if (tagValue !== undefined) {
       showTaggedNotes(tagValue)
       setSearch('')
@@ -183,7 +204,20 @@ export default function App() {
     if (purging) setPurging(null)
     else return noteEditor.current?.requestClose()
   }, [purging])
-  useNoteBackNavigation(editorId, requestEditorClose)
+  const finishListReturn = useCallback(() => {
+    const scroll = pendingListScroll.current
+    if (!scroll) return
+    // The browser may restore its own scroll after the history event dispatches.
+    window.requestAnimationFrame(() => {
+      if (pendingListScroll.current !== scroll || editingRef.current) return
+      pendingListScroll.current = null
+      restoreListScroll(scroll)
+    })
+  }, [])
+  useNoteBackNavigation(editorId, requestEditorClose, finishListReturn)
+  useLayoutEffect(() => {
+    if (!editorId && pendingListScroll.current) restoreListScroll(pendingListScroll.current)
+  }, [editorId])
   useEffect(() => {
     if (editorId) return
     const url = new URL(window.location.href)
@@ -347,6 +381,21 @@ export default function App() {
     if (sort === 'created') return b.createdAt.localeCompare(a.createdAt)
     return Number(b.pinned) - Number(a.pinned) || b.updatedAt.localeCompare(a.updatedAt)
   })
+  const noteNavigation = useMemo(() => {
+    const list = selectedEditor?.list
+    if (!list) return undefined
+    const index = list.ids.indexOf(selectedEditor.note.id)
+    if (index < 0) return undefined
+    const notesById = new Map(currentNotes.map(note => [note.id, note]))
+    const findNeighbor = (step: -1 | 1) => {
+      for (let neighbor = index + step; neighbor >= 0 && neighbor < list.ids.length; neighbor += step) {
+        const note = notesById.get(list.ids[neighbor])
+        if (note && Boolean(note.deletedAt) === list.trash) return { id: note.id, title: noteTitle(note) }
+      }
+      return null
+    }
+    return { previous: findNeighbor(-1), next: findNeighbor(1) }
+  }, [currentNotes, selectedEditor])
   const selectionScope = JSON.stringify([ownerId, filter, search, tag])
   const selecting = noteSelection?.scope === selectionScope && visibleNotes.length > 0
   const selectedNotes = selecting ? visibleNotes.filter(note => noteSelection.ids.has(note.id)) : []
@@ -421,7 +470,7 @@ export default function App() {
   }, [notify])
   const runEditorOperation = useCallback(async (
     load: (context: EditorOperation) => Promise<Note | null | undefined>,
-    { initialMode = 'read', syncFirst = false }: { initialMode?: NoteEditorMode; syncFirst?: boolean } = {},
+    { initialMode = 'read', syncFirst = false, list }: { initialMode?: NoteEditorMode; syncFirst?: boolean; list?: NoteListSnapshot } = {},
   ) => {
     if (!authReadyRef.current) { notify('연결 상태를 확인하고 있어요. 잠시 뒤 다시 열어 주세요.'); return false }
     if (editingRef.current) { notify('열려 있는 메모를 닫은 뒤 다시 시도해 주세요.'); return false }
@@ -445,7 +494,11 @@ export default function App() {
       if (latest.cloudOwnerId !== null && latest.cloudOwnerId !== ownerId) {
         notify('현재 계정의 메모만 열 수 있어요.'); return false
       }
-      setEditor({ note: latest, initialMode, token })
+      if (list && Boolean(latest.deletedAt) !== list.trash) {
+        notify('목록에서 해당 메모가 이동했어요.'); return false
+      }
+      pendingListScroll.current = null
+      setEditor({ note: latest, initialMode, token, list })
       setSidebarOpen(false)
       opened = true
       return true
@@ -456,31 +509,42 @@ export default function App() {
       if (!opened && editingRef.current === token) editingRef.current = null
     }
   }, [notify, performSync])
-  const openNote = useCallback((noteId: string) => runEditorOperation(() => db.notes.get(noteId)), [runEditorOperation])
-  const openLinkedNote = useCallback(async (noteId: string) => {
+  function openListNote(noteId: string) {
+    return runEditorOperation(() => db.notes.get(noteId), { list: {
+      ids: visibleNotes.map(note => note.id),
+      trash: filter === 'trash',
+      scroll: { left: window.scrollX, top: window.scrollY },
+    } })
+  }
+  const switchOpenedNote = useCallback(async (noteId: string, neighbor?: { size: NoteOpenSize }) => {
     const source = noteEditor.current
     if (!editor || !source || noteId === editor.note.id) return
+    if (neighbor && !editor.list?.ids.includes(noteId)) return
     const owner = userRef.current?.id ?? null
     const isCurrent = () => editingRef.current === editor.token && (userRef.current?.id ?? null) === owner && !deletingRef.current
     if (!isCurrent()) return
+    const trash = Boolean(neighbor && editor.list?.trash)
+    const unavailable = neighbor ? '목록의 메모를 열 수 없어요.' : '연결된 메모를 열 수 없어요.'
 
     try { await source.flushDraft() } catch { return /* The editor reports draft failures. */ }
     if (!isCurrent()) return
     try {
       const target = await db.notes.get(noteId)
       if (!isCurrent()) return
-      if (!target || target.deletedAt || (target.cloudOwnerId !== null && target.cloudOwnerId !== owner)) {
-        notify('연결된 메모를 열 수 없어요.')
+      if (!target || Boolean(target.deletedAt) !== trash || (target.cloudOwnerId !== null && target.cloudOwnerId !== owner)) {
+        notify(unavailable)
         return
       }
       // Keep the editor lock held during the switch so capture or sync cannot interrupt it.
       const token = Symbol('editor')
       editingRef.current = token
-      setEditor({ note: target, initialMode: 'read', token })
+      setEditor({ note: target, initialMode: 'read', initialSize: neighbor?.size, token, list: editor.list })
     } catch {
-      if (isCurrent()) notify('연결된 메모를 열 수 없어요.')
+      if (isCurrent()) notify(unavailable)
     }
   }, [editor, notify])
+  const openLinkedNote = useCallback((id: string) => switchOpenedNote(id), [switchOpenedNote])
+  const openNeighbor = useCallback((id: string, size: NoteOpenSize) => switchOpenedNote(id, { size }), [switchOpenedNote])
   useEffect(() => {
     if (!client || !user || !authenticated || !online || editorId) return
     const initial = setTimeout(() => { void performSync() }, 600)
@@ -517,7 +581,7 @@ export default function App() {
       const count = await (request ? purgeNotes(ids, deletionOwnerId) : trashNotes(ids, deletionOwnerId))
       if (request) {
         setPurging(null)
-        if (request.editorId) closeEditor()
+        if (request.editorId) closeSelectedEditor()
       }
       setNoteSelection(null)
       if (!count) notify('선택한 메모가 이미 이동되었거나 삭제됐어요.')
@@ -749,7 +813,7 @@ export default function App() {
           const checked = selecting && noteSelection.ids.has(note.id)
           const activate = () => {
             if (selecting) toggleSelectedNote(note.id)
-            else void openNote(note.id)
+            else void openListNote(note.id)
           }
           return <article
             className={`note-card ${note.attachments.length ? 'has-image' : ''} ${note.pinned ? 'is-pinned' : ''} ${checked ? 'card-selected' : ''}`}
@@ -784,7 +848,7 @@ export default function App() {
       </div>
       <button className="mobile-fab" aria-label="새 메모" onClick={() => void newNote()}><Plus size={26} /></button>
     </main>
-    {selectedEditor && <NoteEditor key={selectedEditor.note.id} ref={noteEditor} note={selectedEditor.note} initialMode={selectedEditor.initialMode} initialSize={noteOpenSize} onClose={closeSelectedEditor} onPurge={note => requestPurge([note], true)} purgeDialogOpen={purging?.editorId === selectedEditor.note.id} notify={notify} linkableNotes={linkableNotes} onOpenLinkedNote={openLinkedNote} />}
+    {selectedEditor && <NoteEditor key={selectedEditor.note.id} ref={noteEditor} note={selectedEditor.note} initialMode={selectedEditor.initialMode} initialSize={selectedEditor.initialSize ?? noteOpenSize} onClose={closeSelectedEditor} onPurge={note => requestPurge([note], true)} purgeDialogOpen={purging?.editorId === selectedEditor.note.id} notify={notify} linkableNotes={linkableNotes} onOpenLinkedNote={openLinkedNote} noteNavigation={noteNavigation} onOpenNeighbor={openNeighbor} />}
     {purging && <PurgeDialog count={purging.ids.length} cloud={purging.cloud} busy={deleting} error={purgeError} onCancel={() => setPurging(null)} onConfirm={() => void deleteNotes(purging.ids, purging)} />}
     {settingsOpen && <SettingsDialog initialSection={settingsView === 'desktop-agent' ? 'desktop-agent' : undefined} config={config} client={client} user={user} authenticated={authenticated && online} onSignOut={logout} onSaveConfig={saveConfig} onClose={() => setSettingsView(null)} notify={notify} onSync={() => performSync(true)} onAdopt={adopt} onWindowsCapture={importWindowsCapture} desktopAgent={desktopAgent} syncing={syncing} noteOpenSize={noteOpenSize} onNoteOpenSizeChange={changeNoteOpenSize} />}
     {!editorId && !settingsOpen && !purging && !windowsCaptureIds.length && online && authenticated && client && pushLogin?.client === client && pushLogin.ownerId === user?.id &&

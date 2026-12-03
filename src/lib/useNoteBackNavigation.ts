@@ -28,13 +28,20 @@ function noteEntry(state: unknown): NoteEntry | null {
 }
 
 /** Owns only a transient, same-URL note entry. Existing root history is left intact. */
-export function createNoteBackNavigation(port: NoteBackNavigationPort, onRequestClose: () => void | Promise<void>) {
+export function createNoteBackNavigation(port: NoteBackNavigationPort, onRequestClose: () => void | Promise<void>, onReturnToList?: () => void) {
   let activeNote: string | null = null
   let entryToken: string | null = null
   let consuming = false
   let consumingToken: string | null = null
   let disposed = false
+  let returning = false
   let closeRequest: symbol | null = null
+
+  function finishReturn() {
+    if (!returning) return
+    returning = false
+    onReturnToList?.()
+  }
 
   function ensureEntry() {
     if (!activeNote || disposed) return
@@ -85,6 +92,7 @@ export function createNoteBackNavigation(port: NoteBackNavigationPort, onRequest
       consumingToken = null
       // A different note may have opened before our programmatic back completed.
       if (activeNote) ensureEntry()
+      else finishReturn()
       return
     }
     if (!activeNote) {
@@ -110,9 +118,15 @@ export function createNoteBackNavigation(port: NoteBackNavigationPort, onRequest
         consumingToken = existing.token
       }
       if (activeNote !== noteId) closeRequest = null
+      if (activeNote && !noteId) returning = true
       activeNote = noteId
-      if (!noteId) consumeEntry()
-      else if (!consuming) ensureEntry()
+      if (!noteId) {
+        consumeEntry()
+        if (!consuming) finishReturn()
+      } else {
+        returning = false
+        if (!consuming) ensureEntry()
+      }
     },
     dispose() { disposed = true; closeRequest = null; unlisten() },
   }
@@ -122,9 +136,9 @@ export function createNoteBackNavigation(port: NoteBackNavigationPort, onRequest
  * The callback must invoke NoteEditor's save-and-close path, rather than simply
  * unmounting it. Setting noteId to null consumes our entry after saving succeeds.
  */
-export function useNoteBackNavigation(noteId: string | null, onRequestClose: () => void | Promise<void>): void {
-  const latest = useRef({ noteId, onRequestClose })
-  latest.current = { noteId, onRequestClose }
+export function useNoteBackNavigation(noteId: string | null, onRequestClose: () => void | Promise<void>, onReturnToList?: () => void): void {
+  const latest = useRef({ noteId, onRequestClose, onReturnToList })
+  latest.current = { noteId, onRequestClose, onReturnToList }
   const controller = useRef<ReturnType<typeof createNoteBackNavigation> | null>(null)
 
   useEffect(() => {
@@ -134,7 +148,7 @@ export function useNoteBackNavigation(noteId: string | null, onRequestClose: () 
         window.addEventListener('popstate', listener)
         return () => window.removeEventListener('popstate', listener)
       },
-    }, () => latest.current.onRequestClose())
+    }, () => latest.current.onRequestClose(), () => latest.current.onReturnToList?.())
     controller.current = instance
     instance.setNote(latest.current.noteId)
     return () => {

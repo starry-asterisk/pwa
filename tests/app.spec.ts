@@ -162,6 +162,100 @@ test('opens an existing mobile note from its card or notification without focusi
   await expectReadingMode()
 })
 
+test('navigates the original filtered note order and returns to the same scrolled list', async ({ page, context }) => {
+  const titles = ['탐색 01', '탐색 02', '탐색 03', '탐색 04', '탐색 05', '탐색 06']
+  const longBody = Array.from({ length: 40 }, (_, index) => `긴 메모의 문단 ${index + 1}입니다.`).join('\n\n')
+  async function addPinnedNote(targetPage: Page, title: string, body: string) {
+    const editor = await startNote(targetPage, title, body)
+    await editor.getByRole('button', { name: '메모 고정', exact: true }).click()
+    await expect(editor.getByRole('button', { name: '고정 해제', exact: true })).toBeVisible()
+    await finishNote(targetPage)
+  }
+  for (const [index, title] of titles.entries()) {
+    await addPinnedNote(page, title, index === 2 || index === 3 ? longBody : `${title}의 본문입니다.`)
+  }
+  await addPinnedNote(page, '별도의 고정 메모', '검색 결과에 나오지 않습니다.')
+  await startNote(page, '탐색 035 미고정 메모', '고정한 메모 목록에 나오지 않습니다.')
+  await finishNote(page)
+
+  const filter = page.getByRole('navigation', { name: '메모 분류' }).getByRole('button', { name: /고정한 메모/ })
+  const search = page.getByRole('searchbox', { name: '메모 검색' })
+  const sort = page.getByRole('combobox', { name: '메모 정렬' })
+  await filter.click()
+  await search.fill('탐색')
+  await sort.selectOption('title')
+  await page.getByRole('button', { name: '목록으로 보기' }).click()
+  const listTitles = page.locator('.note-card h2')
+  await expect(listTitles).toHaveText(titles)
+
+  await page.setViewportSize({ width: 1365, height: 620 })
+  const card = page.getByRole('button', { name: `${titles[2]} 메모 열기`, exact: true })
+  await card.evaluate(element => {
+    element.scrollIntoView({ block: 'center', behavior: 'instant' })
+    // Playwright can scroll again to reach an actionable position before dispatching the click.
+    element.addEventListener('click', () => {
+      document.documentElement.dataset.testListScroll = String(window.scrollY)
+    }, { capture: true, once: true })
+  })
+  await card.click()
+  const listScroll = await page.evaluate(() => Number(document.documentElement.dataset.testListScroll))
+  expect(listScroll).toBeGreaterThan(0)
+
+  const reader = page.getByRole('dialog', { name: '메모 읽기', exact: true })
+  const heading = (title: string) => reader.getByRole('heading', { name: title, exact: true })
+  const previous = (title?: string) => reader.getByRole('button', { name: title ? `이전 메모: ${title}` : '이전 메모', exact: true })
+  const next = (title?: string) => reader.getByRole('button', { name: title ? `다음 메모: ${title}` : '다음 메모', exact: true })
+  await expect(heading(titles[2])).toBeVisible()
+  await expect(previous(titles[1])).toBeEnabled()
+  await expect(next(titles[3])).toBeEnabled()
+
+  const anotherTab = await context.newPage()
+  try {
+    await anotherTab.route(/^https?:\/\//, route => new URL(route.request().url()).origin === 'http://127.0.0.1:4173' ? route.continue() : route.abort())
+    await anotherTab.goto(page.url())
+    const inserted = '탐색 03 다음에 추가한 메모'
+    await addPinnedNote(anotherTab, inserted, '열어 둔 탐색 순서를 바꾸지 않습니다.')
+    await expect(listTitles).toHaveText([...titles.slice(0, 3), inserted, ...titles.slice(3)])
+    await expect(next(titles[3])).toBeEnabled()
+  } finally {
+    await anotherTab.close()
+  }
+
+  await reader.getByRole('button', { name: '편집', exact: true }).click()
+  const editor = page.getByRole('dialog', { name: '메모 편집', exact: true })
+  await expect(editor.getByRole('button', { name: /^(이전|다음) 메모/ })).toHaveCount(0)
+  await editor.getByRole('button', { name: '미리보기', exact: true }).click()
+
+  const content = reader.locator('.editor-scroll')
+  await content.evaluate(element => { element.scrollTop = element.scrollHeight })
+  await expect.poll(() => content.evaluate(element => element.scrollTop)).toBeGreaterThan(0)
+  await next(titles[3]).click()
+  await expect(heading(titles[3])).toBeVisible()
+  await expect(reader).toHaveCount(1)
+  await expect.poll(() => content.evaluate(element => element.scrollHeight - element.clientHeight)).toBeGreaterThan(0)
+  await expect.poll(() => content.evaluate(element => element.scrollTop)).toBe(0)
+
+  for (const title of titles.slice(4)) {
+    await next(title).click()
+    await expect(heading(title)).toBeVisible()
+  }
+  await expect(next()).toBeDisabled()
+  for (const title of titles.slice(0, -1).reverse()) {
+    await previous(title).click()
+    await expect(heading(title)).toBeVisible()
+  }
+  await expect(previous()).toBeDisabled()
+
+  await page.evaluate(() => window.scrollTo({ top: 0, behavior: 'instant' }))
+  await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(0)
+  await page.goBack({ waitUntil: 'commit' })
+  await expect(reader).toHaveCount(0)
+  await expect(search).toHaveValue('탐색')
+  await expect(sort).toHaveValue('title')
+  await expect(page.getByRole('heading', { level: 1, name: /고정한 메모/ })).toBeVisible()
+  await expect.poll(() => page.evaluate(y => Math.abs(window.scrollY - y), listScroll)).toBeLessThanOrEqual(1)
+})
+
 test('maximizes and restores a desktop note without changing its mode or draft', async ({ page }) => {
   const title = '화면 크기를 바꿀 메모'
   const draft = '확대와 복원 중 유지할 내용'

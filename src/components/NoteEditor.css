@@ -26,11 +26,76 @@
   padding-inline: 9px;
 }
 
+.editor-note-navigation {
+  display: grid;
+  flex: none;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  padding: 7px 23px max(7px, env(safe-area-inset-bottom));
+  border-top: 1px solid var(--line);
+  background: var(--surface);
+}
+
+.editor-dialog > .editor-footer-with-navigation {
+  padding-block: 7px 0;
+}
+
+.editor-footer-with-navigation + .editor-note-navigation {
+  border-top: 0;
+}
+
+.editor-note-neighbor {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: fit-content;
+  max-width: min(100%, 320px);
+  min-width: 0;
+  min-height: 44px;
+  padding: 4px 8px;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--muted);
+  text-align: left;
+}
+
+.editor-note-neighbor.next {
+  justify-self: end;
+  flex-direction: row-reverse;
+  text-align: right;
+}
+
+.editor-note-neighbor:not(:disabled):hover {
+  background: var(--surface-inset);
+  color: var(--accent-ink);
+}
+
+.editor-note-neighbor-copy {
+  display: grid;
+  min-width: 0;
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.editor-note-neighbor-copy strong {
+  overflow: hidden;
+  color: var(--text);
+  font-size: 14px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 @media (max-width: 760px) {
   .toolbar-actions .button.small.editor-edit-button {
     gap: 4px;
     padding-inline: 8px;
     white-space: nowrap;
+  }
+
+  .editor-note-navigation {
+    gap: 8px;
+    padding-inline: max(12px, env(safe-area-inset-left)) max(12px, env(safe-area-inset-right));
   }
 }
 
