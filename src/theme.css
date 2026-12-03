@@ -24,7 +24,11 @@
   --warning-line: #eacdbf;
 
   --accent: #7161e8;
+  --on-accent: #fff;
+  --accent-control-edge: transparent;
+  --accent-check: var(--accent);
   --accent-dark: color-mix(in srgb, var(--accent) 83%, black);
+  --accent-pressed: color-mix(in srgb, var(--accent) 68%, black);
   --accent-ink: color-mix(in srgb, var(--accent) 80%, var(--ink));
   --accent-soft: color-mix(in srgb, var(--accent) 13%, var(--surface));
   --accent-subtle: color-mix(in srgb, var(--accent) 6%, var(--surface));
@@ -63,6 +67,27 @@
   --accent-subtle: color-mix(in srgb, var(--accent) 13%, var(--surface));
   --accent-border: color-mix(in srgb, var(--accent) 46%, var(--line));
   --accent-ring: color-mix(in srgb, var(--accent) 57%, var(--ink));
+}
+
+:root[data-moa-accent='white'] {
+  --on-accent: #272727;
+  --accent-control-edge: #777;
+  --accent-dark: #e7e7e7;
+  --accent-pressed: #dcdcdc;
+}
+
+:root[data-moa-theme='light'][data-moa-accent='white'] {
+  --accent-ink: #515151;
+  --accent-soft: #ececec;
+  --accent-subtle: #f5f5f5;
+  --accent-border: #c2c2c2;
+  --accent-ring: #666;
+  --accent-check: var(--accent-ring);
+}
+
+:root[data-moa-theme='dark']:is([data-moa-accent='black'], [data-moa-accent='gray']) {
+  --accent-control-edge: #777;
+  --accent-check: var(--accent-ring);
 }
 
 .theme-options {
@@ -148,6 +173,14 @@
   color: white;
 }
 
+.theme-accent-option:is([data-accent='black'], [data-accent='gray'], [data-accent='white']) > span {
+  border: 1px solid #777;
+}
+
+.theme-accent-option[data-accent='white'] > span {
+  color: #272727;
+}
+
 .theme-accent-option > span > svg {
   visibility: hidden;
 }
@@ -164,4 +197,27 @@
 .theme-accent-option > input:focus-visible + span {
   outline: 3px solid var(--accent-ring);
   outline-offset: 4px;
+}
+
+.theme-install-icon {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  margin-top: 5px;
+  color: var(--text);
+  font-size: 14px;
+  cursor: pointer;
+}
+
+.theme-install-icon > input {
+  flex: none;
+  width: 17px;
+  height: 17px;
+  margin: 0;
+  accent-color: var(--accent-check);
+}
+
+.theme-install-icon-help.settings-help {
+  margin-top: 0;
 }

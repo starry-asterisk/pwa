@@ -469,6 +469,56 @@ test('keeps the installed phone frame and in-app icons in sync with the selected
   await expect(page.locator('link[rel="apple-touch-icon"]')).toHaveAttribute('href', /apple-touch-icon\.png$/)
 })
 
+test('updates Android installation colors at the existing manifest URL and offers accent launch icons', async ({ page, context }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.emulateMedia({ colorScheme: 'dark', reducedMotion: 'reduce' })
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, 'userAgent', { get: () => 'Mozilla/5.0 (Linux; Android 16) Chrome/153.0.0.0 Mobile Safari/537.36' })
+  })
+  await page.reload()
+  await page.waitForFunction(() => Boolean(navigator.serviceWorker.controller))
+
+  const manifestUrl = await page.locator('link[rel="manifest"]').evaluate((element: HTMLLinkElement) => element.href)
+  const base = await (await page.request.get(manifestUrl)).json()
+  const readManifest = () => page.evaluate(async url => (await fetch(url)).json(), manifestUrl)
+  const readColor = async () => (await readManifest()).theme_color
+  const openSettings = page.getByRole('button', { name: '설정 열기', exact: true })
+  const settings = page.getByRole('dialog', { name: '설정', exact: true })
+  const icon = settings.getByRole('checkbox', { name: '실행 아이콘에도 포인트 색상 적용', exact: true })
+  await openSettings.click()
+  await expect(icon).not.toBeChecked()
+
+  await settings.getByRole('radio', { name: '검정', exact: true }).check()
+  await expect.poll(readColor).toBe('#272727')
+  expect(await readManifest()).toEqual({ ...base, theme_color: '#272727' })
+  await settings.getByRole('radio', { name: '회색', exact: true }).check()
+  await expect.poll(readColor).toBe('#666666')
+  await settings.getByRole('radio', { name: '흰색', exact: true }).check()
+  await expect.poll(readColor).toBe('#f7f7f7')
+
+  await icon.check()
+  const icons = base.icons.map((item: { src: string }) => ({ ...item, src: `icons/accents/white/${item.src}` }))
+  const expected = { ...base, theme_color: '#f7f7f7', icons }
+  await expect.poll(readManifest).toEqual(expected)
+  const asset = await page.request.get(new URL(icons[0].src, manifestUrl).href)
+  expect(asset.ok()).toBe(true)
+  expect(asset.headers()['content-type']).toContain('image/png')
+
+  await page.reload()
+  const cdp = await context.newCDPSession(page)
+  const browserManifest = await cdp.send('Page.getAppManifest')
+  expect(browserManifest.url).toBe(manifestUrl)
+  expect(JSON.parse(browserManifest.data!)).toEqual(expected)
+  await openSettings.click()
+  await expect(icon).toBeChecked()
+  await expect(settings.getByRole('radio', { name: '흰색', exact: true })).toBeChecked()
+
+  await context.setOffline(true)
+  expect(await readManifest()).toEqual(expected)
+  await icon.uncheck()
+  await expect.poll(readManifest).toEqual({ ...base, theme_color: '#f7f7f7' })
+})
+
 test('links the browser after Windows approves a matching request without asking for a code', async ({ page }) => {
   const browserOrigin = new URL(page.url()).origin
   const token = 'a'.repeat(43)

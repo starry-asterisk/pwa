@@ -1,13 +1,25 @@
 /// <reference lib="WebWorker" />
-import { cleanupOutdatedCaches, createHandlerBoundToURL, precacheAndRoute } from 'workbox-precaching'
+import { cleanupOutdatedCaches, createHandlerBoundToURL, matchPrecache, precacheAndRoute } from 'workbox-precaching'
 import { NavigationRoute, registerRoute } from 'workbox-routing'
 import { clientsClaim } from 'workbox-core'
 import { storeCapture } from './lib/share-inbox'
 import { ShareValidationError, validateSharedForm } from './lib/share-validation'
 import { describeNotePush, readPushPreviewOwner } from './lib/push-message'
 import { getPushPreviewOwner } from './lib/push-preview-owner'
+import { readInstalledAppearance } from './lib/installed-appearance-store'
+import { installedManifestResponse } from './lib/installed-manifest'
 
 declare let self: ServiceWorkerGlobalScope & { __WB_MANIFEST: Array<{url: string; revision: string | null}> }
+const manifestUrl = new URL('manifest.webmanifest', self.registration.scope).href
+// This route must precede Workbox's generic precache route. Only the unchanged
+// base goes into the precache, and the current preference is read for each request.
+registerRoute(({ url }) => url.href === manifestUrl, async () => {
+  const [base, appearance] = await Promise.all([
+    matchPrecache(manifestUrl).catch(() => undefined).then(cached => cached ?? fetch(manifestUrl, { cache: 'no-store' })),
+    readInstalledAppearance().catch(() => undefined),
+  ])
+  return installedManifestResponse(base, appearance)
+})
 precacheAndRoute(self.__WB_MANIFEST)
 cleanupOutdatedCaches()
 clientsClaim()
